@@ -41,13 +41,17 @@ export function labelsCoverSameQuestion(existing: string, candidate: string): bo
   const a = tokens(existing);
   const b = tokens(candidate);
   if (!a.length || !b.length) return false;
-  if (a.join(" ") === b.join(" ")) return true;
+  // (a) Same question once STOP words are removed ("Full name" == "Name").
+  // tokens come from fieldLabelKey, so equal tokens == equal keys.
+  if (fieldLabelKey(existing) === fieldLabelKey(candidate)) return true;
+  // Distinct fields share words all the time ("Price" vs "Unit price",
+  // "Name" vs "Company name", "Date" vs "Date of birth"), so a token subset
+  // alone never collapses. Only a >=2-token prefix extension does (b);
+  // a single-token subset never collapses.
   const shorter = a.length <= b.length ? a : b;
   const longer = a.length <= b.length ? b : a;
-  if (shorter.length === 1 && shorter[0]!.length < 4) {
-    return false;
-  }
-  return shorter.every((word) => longer.includes(word));
+  if (shorter.length < 2) return false;
+  return shorter.every((word, index) => longer[index] === word);
 }
 
 const WARNING_IN_PROMPT =
