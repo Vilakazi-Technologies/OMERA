@@ -7,8 +7,14 @@ import {
   buildFinancialRead,
   type FinancialRead,
 } from "@/lib/csv/financial-read";
+import {
+  readSpreadsheetTable,
+  tableToCsvText,
+} from "@/lib/csv/read-spreadsheet";
 
 const MAX_BYTES = 400_000;
+const FILE_ACCEPT =
+  ".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
 export default function NumbersPage() {
   const [error, setError] = useState<string | null>(null);
@@ -18,24 +24,43 @@ export default function NumbersPage() {
   async function onFilePicked(file: File) {
     setError(null);
     setRead(null);
-    if (!file.name.toLowerCase().endsWith(".csv")) {
-      setError("Upload a .csv file. If this is Excel, export it as CSV first.");
+    const name = file.name.toLowerCase();
+    const isCsv = name.endsWith(".csv");
+    const isXlsx = name.endsWith(".xlsx");
+    if (!isCsv && !isXlsx) {
+      setError(
+        "Upload a .csv or Excel .xlsx file. If this is an older .xls file, save it as .xlsx or export it as CSV first.",
+      );
       return;
     }
     if (file.size > MAX_BYTES) {
-      setError("That file is too large. Keep the CSV under about 400 KB.");
+      setError("That file is too large. Keep the file under about 400 KB.");
       return;
     }
     try {
-      const csv = await file.text();
+      const csv = isXlsx
+        ? tableToCsvText(
+            await readSpreadsheetTable(
+              new Uint8Array(await file.arrayBuffer()),
+            ),
+          )
+        : await file.text();
       setFileName(file.name);
       setRead(buildFinancialRead(csv));
     } catch (caught) {
+      if (caught instanceof Error && caught.message === "EMPTY_SPREADSHEET") {
+        setError("That spreadsheet has no data rows. Include a header row and at least one period.");
+        return;
+      }
       if (caught instanceof Error && caught.message === "EMPTY_CSV") {
         setError("That CSV has no data rows. Include a header row and at least one period.");
         return;
       }
-      setError("Could not read that file. Check that it is a CSV with a header row.");
+      setError(
+        isXlsx
+          ? "That file is not a readable .xlsx spreadsheet."
+          : "Could not read that file. Check that it is a CSV with a header row.",
+      );
     }
   }
 
@@ -49,7 +74,7 @@ export default function NumbersPage() {
     <div className="flex min-h-0 flex-1 flex-col">
       <PlatformPageHeader
         title="Numbers"
-        description="Upload a results CSV. Omera reads the profit figures and says what to do next."
+        description="Upload a results CSV or Excel file. Omera reads the profit figures and says what to do next."
       />
 
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-6">
@@ -70,17 +95,18 @@ export default function NumbersPage() {
                 Upload your results
               </h2>
               <p className="mt-2 text-sm text-slate-400">
-                A CSV of business results is enough. Cost of sales, gross profit,
-                operating expenses, tax, and net profit can use those names or
-                short ones such as COS, Opex, and Net Profit. Comma or semicolon
-                files both work.
+                A CSV or Excel (.xlsx) sheet of business results is enough.
+                Cost of sales, gross profit, operating expenses, tax, and net
+                profit can use those names or short ones such as COS, Opex,
+                and Net Profit. Comma or semicolon files both work. Older
+                .xls files need saving as .xlsx (or exporting as CSV) first.
               </p>
               <label className="mt-6 cursor-pointer rounded-full bg-white px-5 py-2.5 text-sm font-medium text-black hover:bg-white/90">
-                Choose CSV file
+                Choose CSV or Excel file
                 <input
                   type="file"
                   className="hidden"
-                  accept=".csv,text/csv"
+                  accept={FILE_ACCEPT}
                   onChange={(event) => {
                     const file = event.target.files?.[0];
                     if (file) void onFilePicked(file);

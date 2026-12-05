@@ -9,8 +9,14 @@ import {
   CSV_ANALYSIS_GOALS,
   type CsvAnalysisGoal,
 } from "@/lib/csv/analysis-goals";
+import {
+  readSpreadsheetTable,
+  tableToCsvText,
+} from "@/lib/csv/read-spreadsheet";
 
 const MAX_BYTES = 400_000;
+const FILE_ACCEPT =
+  ".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
 type Step = "upload" | "configure" | "results";
 
@@ -27,17 +33,37 @@ export default function InsightsPage() {
     setError(null);
     setResult(null);
     const name = file.name.toLowerCase();
-    if (!name.endsWith(".csv")) {
+    const isCsv = name.endsWith(".csv");
+    const isXlsx = name.endsWith(".xlsx");
+    if (!isCsv && !isXlsx) {
       setError(
-        "Please upload a .csv file. Excel (.xlsx) is not supported yet — export as CSV first.",
+        "Please upload a .csv or Excel .xlsx file. Older .xls files are not supported — save them as .xlsx or export as CSV first.",
       );
       return;
     }
     if (file.size > MAX_BYTES) {
-      setError("File is too large. Keep the CSV under about 400 KB for this demo.");
+      setError("File is too large. Keep the file under about 400 KB for this demo.");
       return;
     }
-    const csv = await file.text();
+    let csv: string;
+    if (isCsv) {
+      csv = await file.text();
+    } else {
+      try {
+        csv = tableToCsvText(
+          await readSpreadsheetTable(new Uint8Array(await file.arrayBuffer())),
+        );
+      } catch (caught) {
+        if (caught instanceof Error && caught.message === "EMPTY_SPREADSHEET") {
+          setError(
+            "That spreadsheet has no data rows. Include a header row and at least one data row.",
+          );
+        } else {
+          setError("That file is not a readable .xlsx spreadsheet.");
+        }
+        return;
+      }
+    }
     setPendingCsv(csv);
     setPendingFileName(file.name);
     setStep("configure");
@@ -89,7 +115,7 @@ export default function InsightsPage() {
     <div className="flex min-h-0 flex-1 flex-col">
       <PlatformPageHeader
         title="Spreadsheet analyser"
-        description="Upload CSV · choose an analysis · charts and next steps"
+        description="Upload CSV or Excel · choose an analysis · charts and next steps"
       />
 
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-6">
@@ -107,19 +133,20 @@ export default function InsightsPage() {
             <div className="flex w-full flex-col items-center rounded-2xl border border-dashed border-white/20 bg-white/5 px-6 py-12">
               <FileUp className="size-10 text-white/80" />
               <h2 className="mt-4 text-lg font-semibold text-white">
-                Upload your CSV
+                Upload CSV or Excel
               </h2>
               <p className="mt-2 text-sm text-slate-400">
-                Export from Excel or Google Sheets as CSV. You will choose what
-                kind of analysis you want next — revenue, profit, trends, and
-                more.
+                Upload a CSV, or an Excel .xlsx straight from Excel or Google
+                Sheets. Older .xls files: save as .xlsx or export as CSV
+                first. You will choose what kind of analysis you want next —
+                revenue, profit, trends, and more.
               </p>
               <label className="mt-6 cursor-pointer rounded-full bg-white px-5 py-2.5 text-sm font-medium text-black hover:bg-white/90">
-                Choose CSV file
+                Choose CSV or Excel file
                 <input
                   type="file"
                   className="hidden"
-                  accept=".csv,text/csv"
+                  accept={FILE_ACCEPT}
                   onChange={(e) => {
                     const f = e.target.files?.[0];
                     if (f) void onFilePicked(f);

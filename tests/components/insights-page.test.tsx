@@ -1,0 +1,125 @@
+// @vitest-environment jsdom
+import JSZip from "jszip";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import "@testing-library/jest-dom/vitest";
+import InsightsPage from "@/app/(platform)/insights/page";
+
+function colLetter(index: number): string {
+  return String.fromCharCode(65 + index);
+}
+
+function textCell(col: number, row: number, value: string): string {
+  return `<c r="${colLetter(col)}${row}" t="inlineStr"><is><t>${value}</t></is></c>`;
+}
+
+function numberCell(col: number, row: number, value: number): string {
+  return `<c r="${colLetter(col)}${row}"><v>${value}</v></c>`;
+}
+
+/** Builds a tiny Item|Qty|Unit price workbook; pass "" rows for an empty sheet. */
+async function buildXlsx(sheetRowsXml?: string): Promise<Uint8Array> {
+  const rowsXml =
+    sheetRowsXml ??
+    `<row r="1">${textCell(0, 1, "Item")}${textCell(1, 1, "Qty")}${textCell(2, 1, "Unit price")}</row>` +
+      `<row r="2">${textCell(0, 2, "Widget")}${numberCell(1, 2, 2)}${numberCell(2, 2, 12.5)}</row>` +
+      `<row r="3">${textCell(0, 3, "Gadget")}${numberCell(1, 3, 3)}${numberCell(2, 3, 9.25)}</row>`;
+  const zip = new JSZip();
+  zip.file(
+    "xl/workbook.xml",
+    `<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+  );
+  zip.file(
+    "xl/_rels/workbook.xml.rels",
+    `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`,
+  );
+  zip.file(
+    "xl/worksheets/sheet1.xml",
+    `<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${rowsXml}</sheetData></worksheet>`,
+  );
+  return zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
+}
+
+function xlsxFile(name: string, bytes: Uint8Array): File {
+  const file = new File([""], name, {
+    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  });
+  Object.defineProperty(file, "arrayBuffer", {
+    value: async () =>
+      bytes.buffer.slice(
+        bytes.byteOffset,
+        bytes.byteOffset + bytes.byteLength,
+      ),
+  });
+  return file;
+}
+
+function pickFile(input: HTMLInputElement, file: File) {
+  fireEvent.change(input, { target: { files: [file] } });
+}
+
+function fileInput(): HTMLInputElement {
+  const input = document.querySelector('input[type="file"]');
+  if (!(input instanceof HTMLInputElement)) throw new Error("missing file input");
+  return input;
+}
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe("insights page", () => {
+  it("converts an uploaded .xlsx to CSV text for the analyze pipeline", async () => {
+    const bodies: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: unknown, init?: { body?: unknown }) => {
+        bodies.push(String(init?.body ?? ""));
+        return {
+          ok: true,
+          json: async () => ({
+            fileName: "sales.xlsx",
+            rowCount: 2,
+            columnCount: 3,
+            goal: "overview",
+            previewHeaders: ["Item", "Qty", "Unit price"],
+            previewRows: [["Widget", "2", "12.5"]],
+            charts: [],
+            analysis: {
+              headline: "Widgets are moving",
+              metrics: [{ name: "Rows", value: "2" }],
+              insights: ["Qty is small"],
+              nextSteps: ["Send more quotes"],
+            },
+          }),
+        };
+      }),
+    );
+
+    render(<InsightsPage />);
+    const input = fileInput();
+    expect(input.getAttribute("accept")).toContain(".xlsx");
+    pickFile(input, xlsxFile("sales.xlsx", await buildXlsx()));
+
+    expect(await screen.findByText("sales.xlsx")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /run analysis/i }));
+
+    expect(
+      await screen.findByRole("heading", { name: /widgets are moving/i }),
+    ).toBeInTheDocument();
+    expect(bodies).toHaveLength(1);
+    expect(JSON.parse(bodies[0])).toEqual({
+      fileName: "sales.xlsx",
+      csv: "Item,Qty,Unit price\nWidget,2,12.5\nGadget,3,9.25",
+      goal: "overview",
+    });
+  });
+
+  it("explains an .xlsx with no data rows", async () => {
+    render(<InsightsPage />);
+    pickFile(fileInput(), xlsxFile("empty.xlsx", await buildXlsx("")));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/no data rows/i);
+  });
+});
