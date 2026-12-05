@@ -336,7 +336,7 @@ it("keeps every input and font byte unchanged, including Uint8Array subview guar
   expect(pdf.getForm().getRadioGroup("method").getSelected()).toBe("Phone");
 });
 
-import { PDFArray, PDFDict, PDFHexString, PDFName } from "pdf-lib";
+import { PDFArray, PDFDict, PDFHexString, PDFName, PDFString } from "pdf-lib";
 
 it("preserves source AcroForm traversal instead of object-number order", async () => {
   const pdf = await PDFDocument.create();
@@ -598,21 +598,40 @@ it("fills supported fields in a mixed form and leaves unsupported values untouch
 async function widgetParentFixture(options: {
   widgetFieldType?: string;
   widgetName?: string;
+  parent?: "dict" | "directString" | "refString";
+  parentFieldTypeWrong?: boolean;
+  parentTooltipWrong?: boolean;
+  widgetFieldTypeWrong?: boolean;
 } = {}) {
   const pdf = await PDFDocument.create();
   const page = pdf.addPage([600, 800]);
-  const parent = pdf.context.obj({ FT: PDFName.of("Tx") });
-  parent.set(PDFName.of("T"), PDFHexString.fromText("parent.field"));
-  parent.set(PDFName.of("TU"), PDFHexString.fromText("Parent label"));
-  const parentRef = pdf.context.register(parent);
+  let parentValue: unknown;
+  if (options.parent === "directString") {
+    parentValue = PDFHexString.fromText("not a dict");
+  } else if (options.parent === "refString") {
+    parentValue = pdf.context.register(PDFString.of("not a dict"));
+  } else {
+    const parent = pdf.context.obj({ FT: PDFName.of("Tx") });
+    if (options.parentFieldTypeWrong) {
+      parent.set(PDFName.of("FT"), PDFString.of("Tx"));
+    }
+    parent.set(PDFName.of("T"), PDFHexString.fromText("parent.field"));
+    if (options.parentTooltipWrong) {
+      parent.set(PDFName.of("TU"), PDFName.of("NotText"));
+    } else {
+      parent.set(PDFName.of("TU"), PDFHexString.fromText("Parent label"));
+    }
+    parentValue = pdf.context.register(parent);
+  }
   const widget: Record<string, unknown> = {
     Type: PDFName.of("Annot"),
     Subtype: PDFName.of("Widget"),
     Rect: pdf.context.obj([40, 700, 240, 724]),
-    Parent: parentRef,
+    Parent: parentValue,
     P: page.ref,
   };
-  if (options.widgetFieldType) widget.FT = PDFName.of(options.widgetFieldType);
+  if (options.widgetFieldTypeWrong) widget.FT = PDFString.of("Tx");
+  else if (options.widgetFieldType) widget.FT = PDFName.of(options.widgetFieldType);
   if (options.widgetName) widget.T = PDFHexString.fromText(options.widgetName);
   const widgetRef = pdf.context.register(
     pdf.context.obj(widget as never),
@@ -642,6 +661,55 @@ it("prefers a widget's own FT/T over its Parent dict's values", async () => {
   });
   expect(await inspectPdfFields(source)).toEqual([
     expect.objectContaining({ id: "own.field", kind: "checkbox" }),
+  ]);
+});
+
+it("tolerates a direct-string Parent on a widget with its own FT/T", async () => {
+  const source = await widgetParentFixture({
+    parent: "directString",
+    widgetFieldType: "Tx",
+    widgetName: "own.field",
+  });
+  expect((await PDFDocument.load(source)).getForm().getFields()).toEqual([]);
+  expect(await inspectPdfFields(source)).toEqual([
+    expect.objectContaining({ id: "own.field", kind: "text" }),
+  ]);
+});
+
+it("tolerates a ref-to-string Parent on a widget with its own FT/T", async () => {
+  const source = await widgetParentFixture({
+    parent: "refString",
+    widgetFieldType: "Tx",
+    widgetName: "own.field",
+  });
+  expect((await PDFDocument.load(source)).getForm().getFields()).toEqual([]);
+  expect(await inspectPdfFields(source)).toEqual([
+    expect.objectContaining({ id: "own.field", kind: "text" }),
+  ]);
+});
+
+it("tolerates wrong-typed FT/TU on the Parent dict when the widget carries its own FT/T", async () => {
+  const source = await widgetParentFixture({
+    parentFieldTypeWrong: true,
+    parentTooltipWrong: true,
+    widgetFieldType: "Tx",
+    widgetName: "own.field",
+  });
+  const fields = await inspectPdfFields(source);
+  expect(fields).toEqual([
+    expect.objectContaining({ id: "own.field", kind: "text" }),
+  ]);
+  expect(fields[0]?.widgetLabel).toBeUndefined();
+});
+
+it("skips a wrong-typed widget FT and falls back to the Parent dict FT/T", async () => {
+  const source = await widgetParentFixture({ widgetFieldTypeWrong: true });
+  expect(await inspectPdfFields(source)).toEqual([
+    expect.objectContaining({
+      id: "parent.field",
+      kind: "text",
+      widgetLabel: "Parent label",
+    }),
   ]);
 });
 

@@ -1,7 +1,7 @@
 import fontkit from "@pdf-lib/fontkit";
 import {
   PDFButton, PDFCheckBox, PDFDict, PDFDocument, PDFDropdown, PDFField, PDFHexString,
-  PDFName, PDFPage, PDFRadioGroup, PDFSignature, PDFString, PDFTextField, PDFFont, rgb,
+  PDFName, PDFObject, PDFPage, PDFRadioGroup, PDFSignature, PDFString, PDFTextField, PDFFont, rgb,
 } from "pdf-lib";
 import {
   FORM_PDF_FILE_LIMIT,
@@ -52,9 +52,26 @@ function drawSignatureLabel(
   }
 }
 
+/**
+ * Resolve a dict entry (following indirect refs) without typed lookup:
+ * `lookupMaybe(key, Type)` throws UnexpectedObjectTypeError when the entry
+ * is present but wrong-typed, which would discard every field on the form
+ * for one malformed dict. Untyped `lookup` never throws for wrong types;
+ * callers instanceof-check the result. The try/catch is belt-and-braces.
+ */
+function safeDictValue(dict: PDFDict, key: string): PDFObject | undefined {
+  try {
+    return dict.lookup(PDFName.of(key));
+  } catch {
+    return undefined;
+  }
+}
+
 function pdfDictText(dict: PDFDict, key: string): string | undefined {
-  const value = dict.lookupMaybe(PDFName.of(key), PDFString, PDFHexString);
-  if (!value) return undefined;
+  const value = safeDictValue(dict, key);
+  if (!(value instanceof PDFString) && !(value instanceof PDFHexString)) {
+    return undefined;
+  }
   const text = value.decodeText().replace(/\s+/g, " ").trim();
   return text || undefined;
 }
@@ -129,8 +146,8 @@ function widgetDictChain(annot: PDFDict): PDFDict[] {
   const chain: PDFDict[] = [annot];
   let current: PDFDict = annot;
   for (let hop = 0; hop < 5; hop += 1) {
-    const parent = current.lookupMaybe(PDFName.of("Parent"), PDFDict);
-    if (!parent || chain.includes(parent)) break;
+    const parent = safeDictValue(current, "Parent");
+    if (!(parent instanceof PDFDict) || chain.includes(parent)) break;
     chain.push(parent);
     current = parent;
   }
@@ -146,13 +163,16 @@ function chainDictText(chain: PDFDict[], key: string): string | undefined {
 }
 
 function describeWidgetAnnot(annot: PDFDict, index: number): PdfFieldInfo | null {
-  const subtype = annot.lookupMaybe(PDFName.of("Subtype"), PDFName);
-  if (subtype && subtype.toString() !== "/Widget") return null;
+  const subtype = safeDictValue(annot, "Subtype");
+  if (subtype instanceof PDFName && subtype.toString() !== "/Widget") return null;
   const chain = widgetDictChain(annot);
   let ft: string | undefined;
   for (const dict of chain) {
-    ft = dict.lookupMaybe(PDFName.of("FT"), PDFName)?.toString();
-    if (ft) break;
+    const value = safeDictValue(dict, "FT");
+    if (value instanceof PDFName) {
+      ft = value.toString();
+      break;
+    }
   }
   if (!ft) return null;
   const id =
