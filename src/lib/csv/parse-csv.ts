@@ -104,11 +104,22 @@ export function parseCsvText(raw: string, delimiter?: CsvDelimiter): CsvTable {
   return { headers, rows: dataRows };
 }
 
-/** Plain amounts, ZAR prefixes, thousands separators, and comma decimals. */
+/** Plain amounts, currency prefixes, thousands separators, comma decimals, percent points, and accounting negatives. */
 export function parseCsvNumber(value: string): number | null {
-  const trimmed = value.trim();
-  if (!trimmed || trimmed.includes("%")) return null;
-  let cleaned = trimmed.replace(/[\s\u00A0]/g, "").replace(/^R/i, "");
+  let trimmed = value.trim();
+  if (!trimmed) return null;
+  let negative = false;
+  if (trimmed.startsWith("(") && trimmed.endsWith(")")) {
+    negative = true;
+    trimmed = trimmed.slice(1, -1).trim();
+  }
+  if (trimmed.endsWith("%")) {
+    trimmed = trimmed.slice(0, -1).trim();
+  }
+  if (!trimmed) return null;
+  let cleaned = trimmed
+    .replace(/[\s\u00A0]/g, "")
+    .replace(/^(R|\$|€|£)/i, "");
   if (!cleaned) return null;
 
   const lastDot = cleaned.lastIndexOf(".");
@@ -131,7 +142,8 @@ export function parseCsvNumber(value: string): number | null {
 
   if (!/^-?\d+(\.\d+)?$/.test(cleaned)) return null;
   const n = Number.parseFloat(cleaned);
-  return Number.isFinite(n) ? n : null;
+  if (!Number.isFinite(n)) return null;
+  return negative ? -Math.abs(n) : n;
 }
 
 export type ColumnStats = {

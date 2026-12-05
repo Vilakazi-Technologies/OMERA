@@ -1,18 +1,6 @@
 import type { CsvTable } from "@/lib/csv/parse-csv";
-import { columnStatistics } from "@/lib/csv/parse-csv";
+import { columnStatistics, parseCsvNumber } from "@/lib/csv/parse-csv";
 import type { CsvChartSeries } from "@/lib/csv/analysis-types";
-
-function parseNumber(value: string): number | null {
-  const trimmed = value.trim();
-  if (!trimmed) return null;
-  const cleaned = trimmed
-    .replace(/\s/g, "")
-    .replace(/^R\s*/i, "")
-    .replace(/,/g, "");
-  if (!/^-?\d+(\.\d+)?$/.test(cleaned)) return null;
-  const n = Number.parseFloat(cleaned);
-  return Number.isFinite(n) ? n : null;
-}
 
 function categoryColumn(table: CsvTable): number {
   const stats = columnStatistics(table);
@@ -47,7 +35,7 @@ export function buildSpreadsheetCharts(table: CsvTable): CsvChartSeries[] {
     const totals = new Map<string, number>();
     for (const row of table.rows) {
       const label = row[catCol]?.trim() || "Other";
-      const n = parseNumber(row[valCol] ?? "");
+      const n = parseCsvNumber(row[valCol] ?? "");
       if (n === null) continue;
       totals.set(label, (totals.get(label) ?? 0) + n);
     }

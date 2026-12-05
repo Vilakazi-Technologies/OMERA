@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { buildSpreadsheetCharts } from "@/lib/csv/build-charts";
 import {
   columnStatistics,
   formatMoney,
@@ -43,6 +44,45 @@ describe("parseCsvNumber", () => {
     expect(parseCsvNumber("1,234")).toBe(1234);
     expect(parseCsvNumber("1200,50")).toBe(1200.5);
     expect(parseCsvNumber("R 1 200")).toBe(1200);
+  });
+
+  it("reads space-grouped comma decimals", () => {
+    expect(parseCsvNumber("1 234,56")).toBe(1234.56);
+  });
+
+  it("reads percent points keeping the value as-is", () => {
+    expect(parseCsvNumber("12,5%")).toBe(12.5);
+  });
+
+  it("reads accounting parentheses as negative", () => {
+    expect(parseCsvNumber("(1 234,56)")).toBe(-1234.56);
+  });
+
+  it("reads an R prefix with space-grouped comma decimals", () => {
+    expect(parseCsvNumber("R 1 234,56")).toBe(1234.56);
+  });
+
+  it("reads a $ prefix with comma thousands and dot decimals", () => {
+    expect(parseCsvNumber("$1,234.56")).toBe(1234.56);
+  });
+});
+
+describe("buildSpreadsheetCharts with comma decimals", () => {
+  it("chart totals match columnStatistics for a comma-decimal column", () => {
+    const table = parseCsvText(
+      "item;amount\nA;1 234,56\nB;2 000,00\nA;1 000,00",
+    );
+    const stats = columnStatistics(table);
+    const amount = stats.find((s) => s.header === "amount");
+    expect(amount?.sum).toBeCloseTo(4234.56);
+
+    const charts = buildSpreadsheetCharts(table);
+    const top = charts.find((c) => c.id === "top-categories");
+    expect(top).toBeDefined();
+    expect(top?.labels).toEqual(["A", "B"]);
+    expect(top?.values[0]).toBeCloseTo(2234.56);
+    const chartTotal = (top?.values ?? []).reduce((sum, v) => sum + v, 0);
+    expect(chartTotal).toBeCloseTo(amount!.sum!);
   });
 });
 
