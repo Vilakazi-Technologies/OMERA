@@ -55,6 +55,14 @@ describe("parseCsvText", () => {
     ]);
   });
 
+  it("finds the real header below a multi-cell title row", () => {
+    const table = parseCsvText(
+      "ACME Ltd,Annual Report 2026\nItem,Qty,Amount\nWidget,2,150",
+    );
+    expect(table.headers).toEqual(["Item", "Qty", "Amount"]);
+    expect(table.rows).toEqual([["Widget", "2", "150"]]);
+  });
+
   it("keeps row 0 as header when the first data row has no numeric cell", () => {
     // A sparse first data row must not make a later data row look like the header.
     const table = parseCsvText(

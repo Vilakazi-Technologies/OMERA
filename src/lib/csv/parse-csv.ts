@@ -54,9 +54,9 @@ export function detectCsvDelimiter(raw: string): CsvDelimiter {
  * Header-row sniff over the first up to 5 rows: the first row with >=2
  * non-empty cells, >=60% non-numeric cells, and a numeric cell in the next
  * row. Falls back to row 0 (covers all-text and single-column files).
- * If row 0 already looks like a header on the cell criteria alone it is
- * kept, so a sparse first data row cannot promote a later data row to
- * header; single-cell title rows above a real header are still skipped.
+ * Narrow sparse-row guard: a later candidate only loses to row 0 when
+ * row 0 looks like a header and row 1 does not (a sparse first data row),
+ * so a multi-cell title row above a real header in row 1 is still skipped.
  */
 function looksLikeHeader(row: string[]): boolean {
   const cells = row.map((c) => c.trim()).filter(Boolean);
@@ -66,15 +66,18 @@ function looksLikeHeader(row: string[]): boolean {
 }
 
 function findHeaderRowIndex(rows: string[][]): number {
-  if (rows.length > 0 && looksLikeHeader(rows[0])) return 0;
   const limit = Math.min(5, rows.length - 1);
-  for (let i = 1; i < limit; i += 1) {
+  let candidate = -1;
+  for (let i = 0; i < limit; i += 1) {
     if (!looksLikeHeader(rows[i])) continue;
     const next = rows[i + 1];
     if (!next.some((c) => parseCsvNumber(c) !== null)) continue;
-    return i;
+    candidate = i;
+    break;
   }
-  return 0;
+  if (candidate <= 0) return 0;
+  if (looksLikeHeader(rows[0]) && !looksLikeHeader(rows[1])) return 0;
+  return candidate;
 }
 
 /** Parse a simple RFC-style CSV (comma, semicolon, or tab, optional quotes). */
