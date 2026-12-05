@@ -73,10 +73,17 @@ function pushField(
   });
 }
 
+/**
+ * Wide gaps are how a PDF draws an empty box beside a label
+ * ("Name:          Surname:"). Mark them before spaces are collapsed.
+ */
+export function revealEmptySpace(line: string): string {
+  return line.replace(/\u00a0/g, " ").replace(/[ \t]{3,}/g, " ______ ");
+}
+
 /** PDF text often splits leaders into ". . . ." or "_ _ _ _". Collapse those into a blank. */
 export function collapseFillLeaders(line: string): string {
-  return line
-    .replace(/\u00a0/g, " ")
+  return revealEmptySpace(line)
     .replace(/(?:\.\s+){3,}\.?/g, " ______ ")
     .replace(/(?:_\s+){2,}_?/g, " ______ ")
     .replace(/(?:[·•]\s*){4,}/g, " ______ ")
@@ -92,6 +99,17 @@ function isLeaderOnly(line: string): boolean {
   const collapsed = collapseFillLeaders(line);
   if (!/_{3,}/.test(collapsed)) return false;
   return collapsed.replace(/_+/g, "").replace(/[\s:.\-–—]+/g, "").length < 3;
+}
+
+/** A dotted or underscored line under a label, allowing one blank line between them. */
+function blankUnderLabel(lines: string[], index: number): string {
+  for (let step = 1; step <= 2; step += 1) {
+    const next = lines[index + step]?.replace(/\u00a0/g, " ").trim() ?? "";
+    if (!next) continue;
+    if (isLeaderOnly(next)) return collapseFillLeaders(next);
+    return "";
+  }
+  return "";
 }
 
 function rememberLabel(
@@ -212,10 +230,9 @@ export function inferFieldsFromExtractedText(text: string): StoredFormField[] {
       }
     }
 
-    const nextRaw = lines[index + 1]?.replace(/\u00a0/g, " ").trim() ?? "";
+    const under = blankUnderLabel(lines, index);
     if (
-      nextRaw &&
-      isLeaderOnly(nextRaw) &&
+      under &&
       words <= 8 &&
       !FILL_BLANK_RUN.test(line) &&
       !/_{3,}/.test(line)
@@ -225,7 +242,7 @@ export function inferFieldsFromExtractedText(text: string): StoredFormField[] {
         seen,
         line.replace(/[:.]+$/, "").trim(),
         kindFromLabel(line),
-        `${line}\n${collapseFillLeaders(nextRaw)}`,
+        `${line}\n${under}`,
       );
     }
   }

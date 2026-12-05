@@ -15,8 +15,9 @@ export type Capability = {
  * speech quality is unrecorded until consented product recordings are
  * evaluated. Form support covers PDF forms: fill-in-place when the file
  * has fields, otherwise questions from the text or page images and a
- * completed PDF with an answers page. Encrypted, XFA, and blank scans
- * that cannot be read are rejected with a plain-language message. No
+ * completed PDF with an answers page. Encrypted and XFA files are rejected
+ * with a plain-language message. A thin scan is read from page images when
+ * the vision key is set, and still returns any text that could be extracted. No
  * enterprise, privacy, or persistence promises are made here.
  */
 export const CAPABILITIES: Capability[] = [

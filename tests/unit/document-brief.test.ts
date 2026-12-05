@@ -240,6 +240,14 @@ it("treats start-filling phrases as confirmation", () => {
   expect(isStartFillingUtterance("what is a tender")).toBe(false);
 });
 
+it("sends every scanned page up to the vision cap, not only the first two", () => {
+  const pages = Array.from({ length: 6 }, (_, index) => ({
+    pageNumber: index + 1,
+    text: "",
+  }));
+  expect(selectFormLikePageNumbers(pages, 6)).toEqual([1, 2, 3, 4, 5, 6]);
+});
+
 it("picks SBD and blank pages over narrative for vision", () => {
   const pages = selectFormLikePageNumbers(
     [
@@ -263,6 +271,51 @@ const MATHS_ASSIGNMENT = [
   "1.1 The velocity of a particle moving along a straight line is given by v(t) = t^2 - 4t + 3.",
   "b) Set up and evaluate the definite integral representing the total distance travelled.",
 ].join("\n");
+
+it("briefs a name and surname letter as that letter", () => {
+  const brief = heuristicDocumentBrief(
+    [
+      "Dear Hiring Manager",
+      "Name: ______",
+      "Surname: ______",
+      "Yours sincerely",
+    ].join("\n"),
+    "introduction-letter.pdf",
+  );
+  expect(brief.summary).toMatch(/this is a letter/i);
+  expect(brief.summary).not.toMatch(/school|academic assignment|tender pack/i);
+  expect(brief.actionsNow.join(" ")).toMatch(/Name|Surname|letter/i);
+});
+
+it("does not keep a school-assignment brief for a housing tender", async () => {
+  vi.mocked(completeConfiguredJson).mockImplementationOnce(async (_system, _input, parse) =>
+    parse({
+      title: "School assignment",
+      documentKind: "other",
+      summary: "This is a school academic assignment and not a fillable form.",
+      eligibility: "Learners",
+      deadlines: [],
+      requiredAttachments: [],
+      actionsNow: ["Upload a different file"],
+      implications: [],
+      fillableSections: [],
+    }),
+  );
+  const brief = await buildDocumentBrief(
+    [
+      "INVITATION TO TENDER",
+      "Appointment and assignment of a service provider for social housing units",
+      "Issued by the Department of Human Settlements",
+      "Bid number: DHS/HSG/14",
+      "Closing date: 30 January 2027",
+      "Returnable: SBD1",
+    ].join("\n"),
+    { languageId: "eng", fileName: "housing-tender.pdf", pagesRead: 4, pageCount: 4 },
+  );
+  expect(brief.documentKind).toBe("tender");
+  expect(brief.summary.toLowerCase()).toContain("housing");
+  expect(brief.summary).not.toMatch(/school|academic assignment|not a fillable form/i);
+});
 
 it("keeps a housing tender a housing tender when the pack says assignment", () => {
   const brief = heuristicDocumentBrief(

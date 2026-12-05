@@ -246,13 +246,15 @@ it("a_valid_pdf_creates_a_session", async () => {
   expect(created.brief).toEqual(BRIEF);
 });
 
-it("a_malformed_pdf_returns_422", async () => {
+it("a named pdf that is not a real pdf is still briefed from its text", async () => {
   const response = await POST(
     postPdf(new TextEncoder().encode("definitely not a pdf")),
   );
-  expect(response.status).toBe(422);
+  expect(response.status).toBe(201);
   expect(vi.mocked(inspectPdfFields)).not.toHaveBeenCalled();
-  expect(vi.mocked(createFormSession)).not.toHaveBeenCalled();
+  expect(vi.mocked(createFormSession)).toHaveBeenCalled();
+  const body = (await response.json()) as { message: string };
+  expect(body.message).not.toMatch(/format not accepted|can't be read|cannot be read/i);
 });
 
 it("a_scan_falls_back_to_inference_when_ai_finds_fields", async () => {

@@ -138,6 +138,24 @@ function heuristicKeyFacts(sample: string): string[] {
   return facts;
 }
 
+/** A personal or business letter, not a tender that happens to say "dear". */
+export function looksLikeLetter(text: string): boolean {
+  const head = text.slice(0, 2000);
+  const greeting =
+    /\b(dear\s+[A-Za-z]|to whom it may concern|yours sincerely|yours faithfully|kind regards)\b/i.test(
+      head,
+    );
+  if (!greeting) return false;
+  const fillClass = detectFillDocumentClass(head);
+  return (
+    fillClass !== "rfp" &&
+    fillClass !== "rfq" &&
+    fillClass !== "rfb" &&
+    fillClass !== "bid" &&
+    fillClass !== "quotation"
+  );
+}
+
 /** Enough signal that a faint-scan stub is the wrong briefing. */
 export function looksLikeReadableExtract(text: string): boolean {
   const trimmed = text.trim();
@@ -247,7 +265,9 @@ export function heuristicDocumentBrief(
   const sample = text.slice(0, FORM_PDF_TEXT_CHAR_BUDGET);
   const lower = sample.toLowerCase();
   const academic = academicSubject(lower);
-  const documentKind = classifyKind(lower);
+  const letter = looksLikeLetter(sample);
+  let documentKind = classifyKind(lower);
+  if (letter) documentKind = "other";
   const firstLine = firstTitleLine(sample, fileName);
   const subjectLine = sample
     .split(/\r?\n/)
@@ -299,7 +319,13 @@ export function heuristicDocumentBrief(
   }
 
   const actionsNow: string[] = [];
-  if (fillableSections.length) {
+  if (letter) {
+    actionsNow.push(
+      fillableSections.length
+        ? `Answer the blanks on this letter (${fillableSections.slice(0, 4).join(", ")}).`
+        : "Read the letter, then answer any blanks it leaves for you.",
+    );
+  } else if (fillableSections.length) {
     actionsNow.push(
       `Complete the returnable forms (${fillableSections.slice(0, 4).join(", ")}).`,
     );
@@ -321,7 +347,11 @@ export function heuristicDocumentBrief(
   }
 
   const implications: string[] = [];
-  if (/\bcompulsory briefing\b/.test(lower)) {
+  if (letter) {
+    implications.push(
+      "Leave a blank empty only if the letter says that detail is optional.",
+    );
+  } else if (/\bcompulsory briefing\b/.test(lower)) {
     implications.push(
       "Missing a compulsory briefing usually makes the bid non-responsive.",
     );
@@ -335,7 +365,9 @@ export function heuristicDocumentBrief(
     );
   }
 
-  const kindLabel = academic
+  const kindLabel = letter
+    ? "letter"
+    : academic
     ? `${academic} assignment`
     : documentKind === "other"
       ? "document"
@@ -350,7 +382,11 @@ export function heuristicDocumentBrief(
     .filter(Boolean)
     .slice(0, 8);
   const paragraphs = [
-    academic
+    letter
+      ? `This is a letter titled “${firstLine}”.${
+          subjectLine ? ` Subject: ${subjectLine}.` : ""
+        } It asks you to complete the blanks written on the page.`
+      : academic
       ? `This is a ${kindLabel} titled “${firstLine}”. It is not a fillable form.`
       : `This looks like a ${kindLabel} pack titled “${firstLine}”.${
           subjectLine ? ` Subject: ${subjectLine}.` : ""

@@ -42,9 +42,9 @@ export function selectFormLikePageNumbers(
   picked.add(pages[0].pageNumber);
   for (const row of ranked) {
     if (picked.size >= maxPages) break;
-    if (row.s > 0 || picked.size < Math.min(2, maxPages)) {
-      picked.add(row.n);
-    }
+    // Fill the whole cap. Zero-score scans used to stop after two pages,
+    // so the rest of a tender never reached vision.
+    picked.add(row.n);
   }
   return [...picked].sort((a, b) => a - b);
 }

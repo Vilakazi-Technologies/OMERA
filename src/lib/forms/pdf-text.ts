@@ -26,6 +26,10 @@ export type PdfTextDocument = {
   text: string;
   totalPages: number;
   truncated: boolean;
+  /** Set when a scan was briefed from page images, or from a thin extract. */
+  briefingText?: string;
+  /** True when page images need OPENROUTER_API_KEY and it is not set. */
+  visionKeyMissing?: boolean;
 };
 
 export function joinPdfPageText(pages: PdfPageText[]): string {

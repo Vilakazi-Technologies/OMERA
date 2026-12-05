@@ -42,6 +42,47 @@ it("does not turn RFP disqualification scraps into questions", () => {
   ]);
 });
 
+it("asks name and surname on a letter and drops a disqualification sentence", () => {
+  const fields = inferFieldsFromExtractedText(
+    [
+      "Dear Hiring Manager",
+      "Please accept this letter of introduction.",
+      "Name: ______",
+      "Surname: ______",
+      "The bid will be disqualified automatically if the letter is late.",
+    ].join("\n"),
+  );
+  expect(fields.map((field) => field.label)).toEqual(
+    expect.arrayContaining(["Name", "Surname"]),
+  );
+  expect(fields.map((field) => `${field.label} ${field.prompt}`).join(" ")).not.toMatch(
+    /disqualif/i,
+  );
+});
+
+it("reads labels separated by empty space on the same line", () => {
+  const fields = inferFieldsFromExtractedText("Name:          Surname:");
+  expect(fields.map((field) => field.label)).toEqual(
+    expect.arrayContaining(["Name", "Surname"]),
+  );
+});
+
+it("reads a label when a blank line sits above the dotted line", () => {
+  const fields = inferFieldsFromExtractedText(["Address", "", "____________________"].join("\n"));
+  expect(fields.map((field) => field.label)).toEqual(expect.arrayContaining(["Address"]));
+});
+
+it("walks every labeled blank instead of stopping after the first two", () => {
+  const lines = ["Housing tender returnable schedule"];
+  for (let index = 1; index <= 12; index += 1) {
+    lines.push(`Witness ${index} name: ______`);
+  }
+  lines.push("Failure to submit documents means the bid will be disqualified automatically.");
+  const fields = inferFieldsFromExtractedText(lines.join("\n"));
+  expect(fields).toHaveLength(12);
+  expect(fields.map((field) => field.label).join(" ")).not.toMatch(/disqualif/i);
+});
+
 it("reads a blank on the line under a short label", () => {
   const fields = inferFieldsFromExtractedText(
     ["Staff details", "Surname", "________________", "Signature", "________________"].join(

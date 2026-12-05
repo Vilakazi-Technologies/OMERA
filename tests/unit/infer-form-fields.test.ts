@@ -15,10 +15,17 @@ vi.mock("@/lib/forms/pdf-text", () => ({
 }));
 
 import { completeConfiguredJson } from "@/lib/ai/chat-runtime";
-import { completeOpenRouterVisionJson } from "@/lib/ai/openrouter-client";
-import { extractPdfDocument, screenshotPdfPages } from "@/lib/forms/pdf-text";
+import {
+  completeOpenRouterVisionJson,
+  isOpenRouterConfigured,
+} from "@/lib/ai/openrouter-client";
+import {
+  extractPdfDocument,
+  screenshotPdfPages,
+  type PdfTextDocument,
+} from "@/lib/forms/pdf-text";
 
-function textDoc(text: string) {
+function textDoc(text: string): PdfTextDocument {
   return {
     pages: text ? [{ pageNumber: 1, text }] : [],
     text,
@@ -26,7 +33,10 @@ function textDoc(text: string) {
     truncated: false,
   };
 }
-import { inferFormFieldsFromDocument } from "@/lib/forms/infer-form-fields";
+import {
+  inferFormFieldsFromDocument,
+  readPdfApplication,
+} from "@/lib/forms/infer-form-fields";
 
 const PDF_BYTES = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d]);
 
@@ -47,6 +57,7 @@ beforeEach(() => {
   vi.mocked(completeConfiguredJson).mockReset();
   vi.mocked(completeOpenRouterVisionJson).mockReset();
   vi.mocked(screenshotPdfPages).mockResolvedValue([]);
+  vi.mocked(isOpenRouterConfigured).mockReturnValue(true);
 });
 
 it("adds printed Name: ____ blanks when the model omitted them", async () => {
@@ -108,6 +119,69 @@ it("maps inferred AI fields to stored session fields", async () => {
   expect(fields[0].id).toMatch(/^field_1_/);
   expect(fields[1].kind).toBe("signature");
   expect(completeOpenRouterVisionJson).not.toHaveBeenCalled();
+});
+
+it("names a missing vision key and still returns extracted text", async () => {
+  const doc = textDoc("scan");
+  vi.mocked(isOpenRouterConfigured).mockReturnValue(false);
+  vi.mocked(extractPdfDocument).mockResolvedValueOnce(doc);
+  const read = await readPdfApplication(PDF_BYTES, {
+    languageId: "eng",
+    document: doc,
+  });
+  expect(read.visionKeyMissing).toBe(true);
+  expect(read.briefingText).toBe("scan");
+  expect(read.fields).toEqual([]);
+  expect(completeOpenRouterVisionJson).not.toHaveBeenCalled();
+  expect(doc.visionKeyMissing).toBe(true);
+});
+
+it("reads every blank from a scan transcript instead of stopping at the first field", async () => {
+  const doc = textDoc("");
+  vi.mocked(extractPdfDocument).mockResolvedValueOnce(doc);
+  vi.mocked(screenshotPdfPages).mockResolvedValueOnce([
+    "data:image/png;base64,aaa",
+    "data:image/png;base64,bbb",
+  ]);
+  vi.mocked(completeOpenRouterVisionJson).mockImplementationOnce(
+    async (_config, _system, _input, _images, parse) =>
+      parse({
+        subject: "This is a housing tender for social housing units.",
+        transcript: [
+          "Name: ______",
+          "Surname: ______",
+          "ID number: ______",
+          "Physical address: ______",
+          "Signature: ______",
+          "The bid will be disqualified automatically.",
+        ].join("\n"),
+        fields: [
+          {
+            label: "Name",
+            prompt: "What is your name?",
+            kind: "text",
+            required: true,
+          },
+        ],
+      }),
+  );
+  const read = await readPdfApplication(PDF_BYTES, {
+    languageId: "eng",
+    document: doc,
+  });
+  expect(read.visionKeyMissing).toBe(false);
+  expect(read.briefingText).toMatch(/housing tender/i);
+  expect(read.fields.map((field) => field.label)).toEqual(
+    expect.arrayContaining([
+      "Name",
+      "Surname",
+      "ID number",
+      "Physical address",
+      "Signature",
+    ]),
+  );
+  expect(read.fields.map((field) => field.label).join(" ")).not.toMatch(/disqualif/i);
+  expect(doc.briefingText).toMatch(/housing tender/i);
 });
 
 it("uses vision when extracted text is too short", async () => {

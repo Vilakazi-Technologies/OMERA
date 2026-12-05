@@ -25,7 +25,10 @@ import {
 import type { FormDocumentKind } from "@/lib/forms/contracts";
 import type { StoredFormField } from "@/lib/db/form-sessions";
 import { fallbackFormFields } from "@/lib/forms/field-labels";
-import { NO_FILL_IN_PLACES_MESSAGE } from "@/lib/forms/form-errors";
+import {
+  NO_FILL_IN_PLACES_MESSAGE,
+  scanNeedsVisionKeyMessage,
+} from "@/lib/forms/form-errors";
 import { classifyReceivedFile } from "@/lib/forms/received-document";
 import { prepareTextForm } from "@/lib/forms/text-session";
 import {
@@ -340,7 +343,8 @@ export async function POST(request: Request) {
       extracted.totalPages,
       extracted.truncated,
     );
-    const brief = await buildDocumentBrief(extracted.text, {
+    const briefSource = extracted.briefingText?.trim() || extracted.text;
+    let brief = await buildDocumentBrief(briefSource, {
       languageId,
       fileName,
       pagesRead: extracted.pages.length,
@@ -354,6 +358,22 @@ export async function POST(request: Request) {
         coverage,
       }),
     );
+    const visionNote = extracted.visionKeyMissing
+      ? scanNeedsVisionKeyMessage()
+      : "";
+    if (visionNote) {
+      brief = {
+        ...brief,
+        summary: brief.summary.startsWith(visionNote)
+          ? brief.summary
+          : `${visionNote}\n\n${brief.summary}`,
+        whatWasRead: { ...brief.whatWasRead, note: visionNote },
+      };
+    }
+    const readyMessage =
+      interpreted.length > 0
+        ? "I've read your document. Confirm to start filling — I will only ask the questions on the form."
+        : NO_FILL_IN_PLACES_MESSAGE;
     return await publishAnalyzedUpload({
       userId: identity.userId,
       fileName,
@@ -364,10 +384,11 @@ export async function POST(request: Request) {
       brief,
       truncated: extracted.truncated,
       pageCount: extracted.totalPages,
-      message:
-        interpreted.length > 0
-          ? "I've read your document. Confirm to start filling — I will only ask the questions on the form."
-          : NO_FILL_IN_PLACES_MESSAGE,
+      message: visionNote
+        ? interpreted.length > 0
+          ? `${visionNote} You can still answer the questions found in the extracted text.`
+          : visionNote
+        : readyMessage,
     });
   } catch (error) {
     const code = error instanceof ApiError ? error.code : "SERVICE_UNAVAILABLE";

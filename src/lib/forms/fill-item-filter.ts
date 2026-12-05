@@ -31,6 +31,8 @@ const CANONICAL: Array<[RegExp, string]> = [
   [/^(company name|name of( the)? (company|firm|supplier))$/i, "Company name"],
   [/^(trading as|trading name)$/i, "Trading name"],
   [/^(full name|name and surname|initials( and surname)?)$/i, "Full name"],
+  [/^name$/i, "Name"],
+  [/^(surname|last name|family name)$/i, "Surname"],
   [/^(tcs pin)$/i, "TCS PIN"],
   [/^(street address)$/i, "Street address"],
   [/^(name of( the)? signatory)$/i, "Name of signatory"],

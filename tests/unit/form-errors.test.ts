@@ -3,6 +3,7 @@ import {
   formErrorMessage,
   formUploadFailure,
   NO_FILL_IN_PLACES_MESSAGE,
+  scanNeedsVisionKeyMessage,
 } from "@/lib/forms/form-errors";
 
 it("never mentions AcroForm or fillable jargon", () => {
@@ -72,6 +73,13 @@ it("uses a human fallback without fillable jargon", () => {
   expect(formErrorMessage("WEIRD", "Omera could not finish this upload.")).toBe(
     "Omera could not finish this upload.",
   );
+});
+
+it("names the vision key for a scan instead of saying the file cannot be read", () => {
+  const message = scanNeedsVisionKeyMessage();
+  expect(message).toMatch(/OPENROUTER_API_KEY/);
+  expect(message).toMatch(/scan/i);
+  expect(message).not.toMatch(/can't be read|cannot be read|format not accepted/i);
 });
 
 it("briefs a document honestly when there are no fill-in places", () => {
