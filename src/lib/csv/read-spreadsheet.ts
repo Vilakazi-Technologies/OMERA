@@ -16,7 +16,19 @@ import { FORM_PDF_TEXT_CHAR_BUDGET } from "@/lib/forms/pdf-limits";
  * - Date cells appear as Excel serial numbers (the raw stored value);
  *   number/date formatting from styles is not applied.
  * - Formula cells yield their cached stored value, not a recomputation.
+ *   Error cells (t="e") pass through as their stored text (e.g. #DIV/0!).
+ * - Merged cells are ignored: only each cell's own stored value is read
+ *   (Excel stores the value in the top-left cell of a merge).
+ * - At most the first 5000 non-empty rows and 64 columns are kept;
+ *   anything beyond that is silently truncated (mirrors parseCsvText).
  * - Legacy BIFF .xls files are not supported (they are not zips).
+ *
+ * Decompression budget: the uncompressed sizes of the entries actually
+ * read (workbook, rels, shared strings, first sheet) are totalled and
+ * capped — by default 32 MB, overridable via options.maxDecompressedBytes.
+ * The budget is enforced from JSZip's uncompressedSize metadata before
+ * each entry is materialized where that metadata is available, throwing
+ * Error("SPREADSHEET_TOO_LARGE") instead of decompressing unboundedly.
  *
  * JSZip only offers an async unzip API, so these readers return promises.
  * Throws Error("EMPTY_SPREADSHEET") when there is no worksheet, no sheet
@@ -25,21 +37,49 @@ import { FORM_PDF_TEXT_CHAR_BUDGET } from "@/lib/forms/pdf-limits";
 
 const MAX_ROWS = 5000;
 const MAX_COLS = 64;
+const DEFAULT_MAX_DECOMPRESSED_BYTES = 32_000_000;
+
+export type ReadSpreadsheetOptions = {
+  /** Total uncompressed byte budget across entries read. Default 32,000,000. */
+  maxDecompressedBytes?: number;
+};
+
+const NAMED_ENTITIES: Record<string, string> = {
+  quot: '"',
+  apos: "'",
+  lt: "<",
+  gt: ">",
+  amp: "&",
+};
 
 function decodeXmlEntities(text: string): string {
   const withoutCdata = text.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1");
-  return withoutCdata
-    .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex: string) =>
-      String.fromCodePoint(Number.parseInt(hex, 16)),
-    )
-    .replace(/&#(\d+);/g, (_m, dec: string) =>
-      String.fromCodePoint(Number.parseInt(dec, 10)),
-    )
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&amp;/g, "&");
+  // Single pass: replacements are never rescanned, so "&#38;quot;"
+  // decodes to the literal "&quot;" instead of double-decoding to '"'.
+  return withoutCdata.replace(
+    /&#x([0-9a-fA-F]+);|&#(\d+);|&(quot|apos|lt|gt|amp);/g,
+    (
+      _match: string,
+      hex: string | undefined,
+      dec: string | undefined,
+      named: string | undefined,
+    ) => {
+      if (named !== undefined) return NAMED_ENTITIES[named] ?? _match;
+      const codePoint =
+        hex !== undefined
+          ? Number.parseInt(hex, 16)
+          : Number.parseInt(dec ?? "", 10);
+      if (
+        !Number.isFinite(codePoint) ||
+        codePoint < 0 ||
+        codePoint > 0x10ffff ||
+        (codePoint >= 0xd800 && codePoint <= 0xdfff)
+      ) {
+        return "\uFFFD";
+      }
+      return String.fromCodePoint(codePoint);
+    },
+  );
 }
 
 function attrValue(attrs: string, name: string): string | null {
@@ -104,7 +144,7 @@ function cellValue(
     if (lowered === "0" || lowered === "false") return "FALSE";
     return lowered;
   }
-  // t="str" formula strings and default numeric cells: raw stored text.
+  // t="str" formula strings, t="e" error text, and default numeric cells: raw stored text.
   return decodeXmlEntities(raw).trim();
 }
 
@@ -138,10 +178,55 @@ function parseSheetRows(xml: string, sharedStrings: string[]): string[][] {
   return rows;
 }
 
-async function firstSheetPath(zip: JSZip): Promise<string> {
+type DecompressionBudget = { limit: number; used: number };
+
+function makeBudget(options?: ReadSpreadsheetOptions): DecompressionBudget {
+  const requested = options?.maxDecompressedBytes;
+  const limit =
+    typeof requested === "number" &&
+    Number.isFinite(requested) &&
+    requested >= 0
+      ? requested
+      : DEFAULT_MAX_DECOMPRESSED_BYTES;
+  return { limit, used: 0 };
+}
+
+/**
+ * Reads one zip entry as text under the decompression budget.
+ * Verified against jszip 3.10.2: after loadAsync each file entry carries
+ * `_data.uncompressedSize` (not exposed in JSZip's public types), so the
+ * budget is enforced BEFORE the entry is materialized. If that metadata
+ * is ever unavailable, falls back to checking length right after the read.
+ */
+async function readEntryText(
+  entry: JSZip.JSZipObject,
+  budget: DecompressionBudget,
+): Promise<string> {
+  const knownSize = (
+    entry as unknown as { _data?: { uncompressedSize?: unknown } }
+  )._data?.uncompressedSize;
+  if (typeof knownSize === "number" && Number.isFinite(knownSize)) {
+    if (budget.used + knownSize > budget.limit) {
+      throw new Error("SPREADSHEET_TOO_LARGE");
+    }
+    budget.used += knownSize;
+    return entry.async("string");
+  }
+  const text = await entry.async("string");
+  budget.used += text.length;
+  if (budget.used > budget.limit) {
+    throw new Error("SPREADSHEET_TOO_LARGE");
+  }
+  return text;
+}
+
+async function firstSheetPath(
+  zip: JSZip,
+  budget: DecompressionBudget,
+): Promise<string> {
   const workbookFile = zip.file("xl/workbook.xml");
   if (!workbookFile) throw new Error("EMPTY_SPREADSHEET");
-  const workbookXml = await workbookFile.async("string");
+  const workbookXml = await readEntryText(workbookFile, budget);
   const sheetMatch = /<sheet\b([^>]*?)(?:\/>|>)/.exec(workbookXml);
   if (!sheetMatch) throw new Error("EMPTY_SPREADSHEET");
   const relId = attrValue(sheetMatch[1], "r:id");
@@ -149,7 +234,7 @@ async function firstSheetPath(zip: JSZip): Promise<string> {
   let target: string | null = null;
   const relsFile = zip.file("xl/_rels/workbook.xml.rels");
   if (relsFile && relId) {
-    const relsXml = await relsFile.async("string");
+    const relsXml = await readEntryText(relsFile, budget);
     for (const relMatch of relsXml.matchAll(
       /<Relationship\b([^>]*?)(?:\/>|>)/g,
     )) {
@@ -167,16 +252,18 @@ async function firstSheetPath(zip: JSZip): Promise<string> {
 /** First worksheet of an .xlsx file as headers + string rows. */
 export async function readSpreadsheetTable(
   bytes: Uint8Array,
+  options?: ReadSpreadsheetOptions,
 ): Promise<CsvTable> {
+  const budget = makeBudget(options);
   const zip = await JSZip.loadAsync(bytes);
-  const sheetPath = await firstSheetPath(zip);
+  const sheetPath = await firstSheetPath(zip, budget);
   const sheetFile = zip.file(sheetPath);
   if (!sheetFile) throw new Error("EMPTY_SPREADSHEET");
   const sharedFile = zip.file("xl/sharedStrings.xml");
   const sharedStrings = parseSharedStrings(
-    sharedFile ? await sharedFile.async("string") : null,
+    sharedFile ? await readEntryText(sharedFile, budget) : null,
   );
-  const sheetXml = await sheetFile.async("string");
+  const sheetXml = await readEntryText(sheetFile, budget);
   const rawRows = parseSheetRows(sheetXml, sharedStrings);
   if (rawRows.length === 0) throw new Error("EMPTY_SPREADSHEET");
 
@@ -195,17 +282,39 @@ export async function readSpreadsheetTable(
   return { headers, rows };
 }
 
+/**
+ * Caps text at the shared budget without splitting a row (or a surrogate
+ * pair): cut at the last newline at or before the cap when one exists,
+ * otherwise hard-slice and back off a trailing lone high surrogate.
+ */
+function truncateToTextBudget(text: string): string {
+  const cap = FORM_PDF_TEXT_CHAR_BUDGET;
+  if (text.length <= cap) return text;
+  const newline = text.lastIndexOf("\n", cap - 1);
+  if (newline > 0) return text.slice(0, newline + 1);
+  const hard = text.slice(0, cap);
+  const lastCode = hard.charCodeAt(hard.length - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) return hard.slice(0, -1);
+  return hard;
+}
+
 /** Sheet rows as plain text (" | " between cells), capped at the shared text budget. */
-export async function spreadsheetToText(bytes: Uint8Array): Promise<string> {
-  const table = await readSpreadsheetTable(bytes);
+export async function spreadsheetToText(
+  bytes: Uint8Array,
+  options?: ReadSpreadsheetOptions,
+): Promise<string> {
+  const table = await readSpreadsheetTable(bytes, options);
   const text = [table.headers, ...table.rows]
     .map((row) => row.join(" | "))
     .join("\n");
-  return text.slice(0, FORM_PDF_TEXT_CHAR_BUDGET);
+  return truncateToTextBudget(text);
 }
 
 function escapeCsvCell(cell: string): string {
-  if (/[",\r\n]/.test(cell)) {
+  // Quote on ";" and "\t" as well as ","/quote/newline: downstream
+  // consumers re-detect the delimiter from the first line, so an
+  // unquoted ";" or tab in a header could flip the detected delimiter.
+  if (/[",;\r\n\t]/.test(cell)) {
     return `"${cell.replace(/"/g, '""')}"`;
   }
   return cell;
