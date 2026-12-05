@@ -43,6 +43,7 @@ import { extractPdfDocument } from "@/lib/forms/pdf-text";
 import { buildDocumentBrief } from "@/lib/forms/document-brief";
 import { createFormSession, type StoredFormField } from "@/lib/db/form-sessions";
 import { POST } from "@/app/api/forms/analyze/route";
+import { PDFDocument, PDFName, StandardFonts } from "pdf-lib";
 
 const BRIEF = {
   title: "Leave application",
@@ -373,6 +374,71 @@ it("readable_text_with_no_blanks_still_creates_a_briefing_session", async () => 
   };
   expect(body.hasFillableQuestions).toBe(false);
   expect(body.message).toMatch(/no fill-in blanks/i);
+});
+
+async function xfaPdfBytes(): Promise<Uint8Array> {
+  const pdf = await PDFDocument.create();
+  const page = pdf.addPage([600, 800]);
+  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  page.drawText("Name: ______", { x: 40, y: 700, size: 12, font });
+  pdf.getForm().acroForm.dict.set(
+    PDFName.of("XFA"),
+    pdf.context.obj("<xfa>structural fixture</xfa>"),
+  );
+  return pdf.save({ updateFieldAppearances: false });
+}
+
+it("an_xfa_form_falls_back_to_questions_and_answers_pages", async () => {
+  // Real inspect throws UNSUPPORTED_XFA on the XFA fixture (see
+  // pdf-fields tests); extract returns the drawn labeled blank.
+  vi.mocked(inspectPdfFields).mockRejectedValueOnce(new Error("UNSUPPORTED_XFA"));
+  vi.mocked(inferFormFieldsFromDocument).mockResolvedValueOnce(INTERPRETED);
+  vi.mocked(extractPdfDocument).mockResolvedValueOnce({
+    pages: [{ pageNumber: 1, text: "Name: ______" }],
+    text: "Name: ______",
+    totalPages: 1,
+    truncated: false,
+  });
+  const response = await POST(
+    postPdf(await xfaPdfBytes(), { fileName: "xfa-form.pdf" }),
+  );
+  expect(response.status).toBe(201);
+  const body = (await response.json()) as {
+    fields: unknown[];
+    message: string;
+  };
+  expect(body.fields.length).toBeGreaterThanOrEqual(1);
+  expect(body.message).toMatch(/questions/i);
+  expect(body.message).toMatch(/answers pages/i);
+  const created = vi.mocked(createFormSession).mock.calls[0][0] as {
+    documentKind: string;
+  };
+  expect(created.documentKind).toBe("flat");
+});
+
+it("an_xfa_form_with_no_found_questions_keeps_the_no_fill_in_places_message", async () => {
+  vi.mocked(inspectPdfFields).mockRejectedValueOnce(new Error("UNSUPPORTED_XFA"));
+  vi.mocked(inferFormFieldsFromDocument).mockResolvedValueOnce([]);
+  vi.mocked(extractPdfDocument).mockResolvedValueOnce({
+    pages: [{ pageNumber: 1, text: "" }],
+    text: "",
+    totalPages: 1,
+    truncated: false,
+  });
+  const response = await POST(
+    postPdf(await xfaPdfBytes(), { fileName: "xfa-form.pdf" }),
+  );
+  expect(response.status).toBe(201);
+  const body = (await response.json()) as {
+    fields: unknown[];
+    message: string;
+  };
+  expect(body.fields).toEqual([]);
+  expect(body.message).toMatch(/no fill-in blanks/i);
+  const created = vi.mocked(createFormSession).mock.calls[0][0] as {
+    documentKind: string;
+  };
+  expect(created.documentKind).toBe("flat");
 });
 
 it("an_encrypted_pdf_is_rejected_without_inference", async () => {

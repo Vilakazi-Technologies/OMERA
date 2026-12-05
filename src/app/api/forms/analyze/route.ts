@@ -27,6 +27,7 @@ import type { StoredFormField } from "@/lib/db/form-sessions";
 import { fallbackFormFields } from "@/lib/forms/field-labels";
 import {
   NO_FILL_IN_PLACES_MESSAGE,
+  XFA_FALLBACK_MESSAGE,
   scanNeedsVisionKeyMessage,
 } from "@/lib/forms/form-errors";
 import {
@@ -145,6 +146,7 @@ const INFER_FALLBACK = new Set([
   "PDF_PAGE_LIMIT",
   "PDF_FIELD_LIMIT",
   "UNSUPPORTED_FIELD_TYPE",
+  "UNSUPPORTED_XFA",
   "INVALID_PDF",
   "MALFORMED_PDF",
 ]);
@@ -329,6 +331,7 @@ export async function POST(request: Request) {
 
     let interpreted: StoredFormField[];
     let documentKind: FormDocumentKind = "acroform";
+    let inspectErrorCode: string | undefined;
     try {
       const inspected = await inspectPdfFields(file.bytes);
       try {
@@ -342,6 +345,7 @@ export async function POST(request: Request) {
       }
       const code = classifyInspectError(error);
       if (!INFER_FALLBACK.has(code)) throw new ApiError(code, 422);
+      inspectErrorCode = code;
       try {
         interpreted = await inferFormFieldsFromDocument(file.bytes, {
           languageId,
@@ -408,11 +412,14 @@ export async function POST(request: Request) {
       brief,
       truncated: extracted.truncated,
       pageCount: extracted.totalPages,
-      message: visionNote
-        ? interpreted.length > 0
-          ? `${visionNote} You can still answer the questions found in the extracted text.`
+      message:
+        inspectErrorCode === "UNSUPPORTED_XFA" && interpreted.length > 0
+          ? XFA_FALLBACK_MESSAGE
           : visionNote
-        : readyMessage,
+            ? interpreted.length > 0
+              ? `${visionNote} You can still answer the questions found in the extracted text.`
+              : visionNote
+            : readyMessage,
     });
   } catch (error) {
     const code = error instanceof ApiError ? error.code : "SERVICE_UNAVAILABLE";

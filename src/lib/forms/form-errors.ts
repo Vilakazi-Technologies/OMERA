@@ -15,6 +15,14 @@ export function scanNeedsVisionKeyMessage(): string {
 export const NO_FILL_IN_PLACES_MESSAGE =
   "Omera read this document and briefed it below. It has no fill-in blanks, so there is nothing to complete in place — the briefing explains what the document is about and what it asks.";
 
+/**
+ * Shown when an XFA form is read through its printed questions instead of
+ * its widgets: the bidder answers questions here and downloads completed
+ * answers pages alongside the original.
+ */
+export const XFA_FALLBACK_MESSAGE =
+  "This form uses a special format (XFA) that Omera cannot fill in place, so Omera read the questions printed on it instead. Answer the questions here, then download the completed answers pages with your answers.";
+
 /** User-facing copy for form API error codes. */
 export function formErrorMessage(code: string | undefined, fallback: string): string {
   switch (code) {
