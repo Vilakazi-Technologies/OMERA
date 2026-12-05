@@ -13,7 +13,7 @@ import { inferFieldsFromExtractedText } from "@/lib/forms/infer-from-text";
 import { mergeFillFields } from "@/lib/forms/merge-fill-fields";
 import { inspectPdfFields } from "@/lib/forms/pdf-fields";
 import { extractPdfDocument } from "@/lib/forms/pdf-text";
-import { buildDocumentBrief } from "@/lib/forms/document-brief";
+import { buildDocumentBrief, type FormDocumentBrief } from "@/lib/forms/document-brief";
 import {
   defaultWhatWasRead,
   fallbackDocumentBrief,
@@ -26,6 +26,8 @@ import type { FormDocumentKind } from "@/lib/forms/contracts";
 import type { StoredFormField } from "@/lib/db/form-sessions";
 import { fallbackFormFields } from "@/lib/forms/field-labels";
 import { NO_FILL_IN_PLACES_MESSAGE } from "@/lib/forms/form-errors";
+import { classifyReceivedFile } from "@/lib/forms/received-document";
+import { prepareTextForm } from "@/lib/forms/text-session";
 import {
   FORMS_BUCKET,
   FormStorageError,
@@ -38,19 +40,6 @@ export const maxDuration = 120;
 
 const MULTIPART_LIMIT = FORM_PDF_MULTIPART_LIMIT;
 const FILE_LIMIT = FORM_PDF_FILE_LIMIT;
-const PDF_MIMES = new Set([
-  "application/pdf",
-  "application/x-pdf",
-  "application/acrobat",
-  "application/vnd.pdf",
-  "application/octet-stream",
-]);
-
-function isPdfMime(contentType: string): boolean {
-  const base = contentType.split(";")[0].trim().toLowerCase();
-  return PDF_MIMES.has(base);
-}
-
 type UploadedFile = {
   fieldName: string;
   fileName: string;
@@ -163,6 +152,79 @@ function classifyInspectError(error: unknown): string {
   return "MALFORMED_PDF";
 }
 
+async function publishAnalyzedUpload(input: {
+  userId: string;
+  fileName: string;
+  bytes: Uint8Array;
+  fields: StoredFormField[];
+  languageId: string;
+  documentKind: FormDocumentKind;
+  brief: FormDocumentBrief;
+  truncated: boolean;
+  pageCount: number;
+  message: string;
+}) {
+  const documentSha256 = createHash("sha256").update(input.bytes).digest("hex");
+  const sessionId = randomUUID();
+  const bucket = getSupabaseAdmin().storage.from(FORMS_BUCKET);
+  let storagePath: string;
+  try {
+    storagePath = await storeOriginal(bucket, {
+      userId: input.userId,
+      sessionId,
+      fileName: input.fileName,
+      bytes: input.bytes,
+      contentType: "application/pdf",
+    });
+  } catch (error) {
+    console.error(
+      "[forms/analyze] STORAGE_UPLOAD_FAILED",
+      error instanceof FormStorageError
+        ? error.code
+        : error instanceof Error
+          ? error.name
+          : "UnknownError",
+    );
+    if (error instanceof FormStorageError && error.code === "FILE_TOO_LARGE") {
+      throw new ApiError("FILE_TOO_LARGE", 413);
+    }
+    throw new ApiError("STORAGE_UPLOAD_FAILED", 502);
+  }
+  try {
+    const session = await createFormSession({
+      userId: input.userId,
+      fileName: input.fileName,
+      storagePath,
+      fields: input.fields,
+      languageId: input.languageId,
+      documentSha256,
+      documentKind: input.documentKind,
+      brief: input.brief,
+    });
+    return NextResponse.json(
+      {
+        sessionId: session.id,
+        fileName: session.fileName,
+        fields: session.fields,
+        revision: session.revision,
+        status: session.status,
+        brief: session.brief ?? input.brief,
+        truncated: input.truncated,
+        pageCount: input.pageCount,
+        hasFillableQuestions: input.fields.length > 0,
+        message: input.message,
+      },
+      { status: 201 },
+    );
+  } catch (error) {
+    await removeStoredObject(bucket, storagePath).catch(() => undefined);
+    throw new ApiError(
+      error instanceof ApiError ? error.code : "SESSION_CREATE_FAILED",
+      error instanceof ApiError ? error.status : 502,
+    );
+  }
+}
+
 export async function POST(request: Request) {
   try {
     const identity = await requireIdentity();
@@ -185,18 +247,42 @@ export async function POST(request: Request) {
       throw new ApiError("FILE_TOO_LARGE", 413);
     }
     if (file.bytes.length === 0) throw new ApiError("EMPTY_FILE", 400);
-    if (!isPdfMime(file.contentType)) {
-      throw new ApiError("UNSUPPORTED_FORMAT", 415);
-    }
-    if (
-      file.bytes.length < 5 ||
-      new TextDecoder().decode(file.bytes.slice(0, 5)) !== "%PDF-"
-    ) {
-      throw new ApiError("MALFORMED_PDF", 422);
-    }
+    const received = classifyReceivedFile({
+      fileName: file.fileName,
+      contentType: file.contentType,
+      bytes: file.bytes,
+    });
+    if (!received) throw new ApiError("UNSUPPORTED_FORMAT", 415);
 
     const languageId = (fields.get("languageId") ?? "eng").trim() || "eng";
-    const fileName = file.fileName || "form.pdf";
+    const fileName =
+      file.fileName ||
+      (received.kind === "docx"
+        ? "form.docx"
+        : received.kind === "doc"
+          ? "form.doc"
+          : "form.pdf");
+
+    if (received.kind !== "pdf" || !received.trustedPdf) {
+      const prepared = await prepareTextForm({
+        kind: received.kind,
+        bytes: file.bytes,
+        fileName,
+        languageId,
+      });
+      return await publishAnalyzedUpload({
+        userId: identity.userId,
+        fileName,
+        bytes: file.bytes,
+        fields: prepared.fields,
+        languageId,
+        documentKind: "flat",
+        brief: prepared.brief,
+        truncated: false,
+        pageCount: prepared.thin ? 0 : 1,
+        message: prepared.message,
+      });
+    }
     let extracted: Awaited<ReturnType<typeof extractPdfDocument>>;
     try {
       extracted = await extractPdfDocument(Buffer.from(file.bytes));
@@ -268,73 +354,21 @@ export async function POST(request: Request) {
         coverage,
       }),
     );
-    const hasFillableQuestions = interpreted.length > 0;
-
-    const documentSha256 = createHash("sha256")
-      .update(file.bytes)
-      .digest("hex");
-    const sessionId = randomUUID();
-    const bucket = getSupabaseAdmin().storage.from(FORMS_BUCKET);
-
-    let storagePath: string;
-    try {
-      storagePath = await storeOriginal(bucket, {
-        userId: identity.userId,
-        sessionId,
-        fileName,
-        bytes: file.bytes,
-        contentType: "application/pdf",
-      });
-    } catch (error) {
-      console.error(
-        "[forms/analyze] STORAGE_UPLOAD_FAILED",
-        error instanceof FormStorageError
-          ? error.code
-          : error instanceof Error
-            ? error.name
-            : "UnknownError",
-      );
-      if (error instanceof FormStorageError && error.code === "FILE_TOO_LARGE") {
-        throw new ApiError("FILE_TOO_LARGE", 413);
-      }
-      throw new ApiError("STORAGE_UPLOAD_FAILED", 502);
-    }
-
-    try {
-      const session = await createFormSession({
-        userId: identity.userId,
-        fileName,
-        storagePath,
-        fields: interpreted,
-        languageId,
-        documentSha256,
-        documentKind,
-        brief,
-      });
-      return NextResponse.json(
-        {
-          sessionId: session.id,
-          fileName: session.fileName,
-          fields: session.fields,
-          revision: session.revision,
-          status: session.status,
-          brief: session.brief ?? brief,
-          truncated: extracted.truncated,
-          pageCount: extracted.totalPages,
-          hasFillableQuestions,
-          message: hasFillableQuestions
-            ? "I've read your document. Confirm to start filling — I will only ask the questions on the form."
-            : NO_FILL_IN_PLACES_MESSAGE,
-        },
-        { status: 201 },
-      );
-    } catch (error) {
-      await removeStoredObject(bucket, storagePath).catch(() => undefined);
-      throw new ApiError(
-        error instanceof ApiError ? error.code : "SESSION_CREATE_FAILED",
-        error instanceof ApiError ? error.status : 502,
-      );
-    }
+    return await publishAnalyzedUpload({
+      userId: identity.userId,
+      fileName,
+      bytes: file.bytes,
+      fields: interpreted,
+      languageId,
+      documentKind,
+      brief,
+      truncated: extracted.truncated,
+      pageCount: extracted.totalPages,
+      message:
+        interpreted.length > 0
+          ? "I've read your document. Confirm to start filling — I will only ask the questions on the form."
+          : NO_FILL_IN_PLACES_MESSAGE,
+    });
   } catch (error) {
     const code = error instanceof ApiError ? error.code : "SERVICE_UNAVAILABLE";
     console.error(

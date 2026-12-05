@@ -17,7 +17,10 @@ import { createConfiguredChatStream, researchHandledByXavani, resolveChatProvide
 import { createDemoChatStream } from "@/lib/ai/demo-stream";
 import { runtimeMode } from "@/lib/ai/runtime-mode";
 import { xavaniResearchAvailable } from "@/lib/ai/xavani-client";
-import { buildWebResearchSystemContextBounded } from "@/lib/search/web-research";
+import {
+  buildWebResearchSystemContextBounded,
+  questionNeedsCurrentFacts,
+} from "@/lib/search/web-research";
 
 export const runtime = "nodejs";
 /** Vercel cuts a function at 60 s. Replies must finish before that. */
@@ -85,15 +88,22 @@ export async function POST(request: Request) {
       webResearch, provider, xavaniResearch,
     );
 
+    const lastUser = messages.findLast((message) => message.role === "user");
+    const needsCurrentFacts = lastUser
+      ? questionNeedsCurrentFacts(lastUser.content)
+      : false;
+    // Xavani's contract keeps tools off, so its research flag does not fetch
+    // pages. Current-fact questions always run Google and Reddit here, and
+    // those hits are what the reply must use.
     let webResearchContext: string | null = null;
-    if (webResearch && !researchOnXavani) {
-      const lastUser = messages.findLast((message) => message.role === "user");
-      if (lastUser) {
-        webResearchContext = await buildWebResearchSystemContextBounded(
-          lastUser.content,
-          request.signal,
-        );
-      }
+    if (
+      lastUser &&
+      (needsCurrentFacts || (webResearch && !researchOnXavani))
+    ) {
+      webResearchContext = await buildWebResearchSystemContextBounded(
+        lastUser.content,
+        request.signal,
+      );
     }
 
     let stream: ReadableStream<Uint8Array>;
@@ -107,7 +117,7 @@ export async function POST(request: Request) {
         request.signal,
         openRouterOverride,
         webResearchContext,
-        researchOnXavani ? true : undefined,
+        researchOnXavani && !webResearchContext ? true : undefined,
       );
     } catch {
       if (runtimeMode(process.env.XAVANI_API_KEY, process.env) !== "demo") {

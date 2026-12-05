@@ -10,6 +10,7 @@ import {
 import { ChatComposer } from "@/components/chat-composer";
 import { FormAnswerComposer } from "@/components/form-answer-composer";
 import { FormDocumentBriefPanel } from "@/components/form-document-brief";
+import { withRegistrationGuidance } from "@/lib/forms/registration-identity";
 import { PersonCsvPanel } from "@/components/person-csv-panel";
 import { LanguageSelect } from "@/components/language-select";
 import { useApp } from "@/context/app-provider";
@@ -623,9 +624,10 @@ export default function FormFillPage() {
               </h2>
               <p className="mt-2 text-sm text-slate-400">
                 Tenders, RFPs, RFQs, RFB/RFI/EOI packs, applications, and
-                ordinary fillable PDFs. Omera reads the document, briefs you,
-                then asks only the fill-in questions. Max {FORM_PDF_FILE_LIMIT_MB}&nbsp;MB,
-                first 80 pages. Unlock passworded files first.
+                ordinary forms. Upload a PDF or a Word file (.doc, .docx).
+                Omera reads the document, says what it is, then asks the blanks.
+                You can speak an answer and confirm it before it is saved.
+                Max {FORM_PDF_FILE_LIMIT_MB}&nbsp;MB. Unlock passworded PDFs first.
               </p>
               <label className="mt-6 cursor-pointer rounded-full bg-white px-5 py-2.5 text-sm font-medium text-black hover:bg-white/90">
                 {uploading ? "Reading your form…" : "Choose file"}
@@ -633,7 +635,7 @@ export default function FormFillPage() {
                   ref={fileInputRef}
                   type="file"
                   className="hidden"
-                  accept=".pdf,application/pdf"
+                  accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                   disabled={uploading}
                   aria-busy={uploading}
                   onChange={(e) => {
@@ -731,7 +733,7 @@ export default function FormFillPage() {
                     )}
                   </p>
                   <div className="mt-3 rounded-xl border border-indigo-500/30 bg-indigo-500/10 p-4 text-sm text-slate-100">
-                    {current.field.prompt}
+                    {withRegistrationGuidance(current.field.label, current.field.prompt)}
                   </div>
                   {(current.field as ClientField).kind === "checkbox" ? (
                     <div className="mt-4 flex gap-2">

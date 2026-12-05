@@ -148,21 +148,26 @@ export async function fetchRedditResearch(
     ]);
     const seen = new Set<string>();
     const items: RedditResearchItem[] = [];
+    const spare: RedditResearchItem[] = [];
     for (const [rows, kind] of [
       [posts, "post"] as const,
       [comments, "comment"] as const,
     ]) {
       for (const row of rows) {
         const text = `${row.title ?? ""} ${row.selftext ?? row.body ?? ""}`;
-        if (!isRelevant(text, terms)) continue;
         const item = toItem(row, kind);
         if (!item || seen.has(item.url)) continue;
         seen.add(item.url);
+        if (!isRelevant(text, terms)) {
+          spare.push(item);
+          continue;
+        }
         items.push(item);
         if (items.length >= REDDIT_MAX_ITEMS) break;
       }
     }
-    return items.sort((a, b) => b.score - a.score).slice(0, REDDIT_MAX_ITEMS);
+    const chosen = items.length ? items : spare;
+    return chosen.sort((a, b) => b.score - a.score).slice(0, REDDIT_MAX_ITEMS);
   } finally {
     clearTimeout(timer);
   }

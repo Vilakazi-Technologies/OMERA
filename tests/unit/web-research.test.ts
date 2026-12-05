@@ -1,7 +1,9 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
 import {
   buildGoogleSearchQuery,
+  buildWebResearchSystemContext,
   formatWebResearchContext,
+  questionNeedsCurrentFacts,
   shouldResearchOnGoogle,
 } from "@/lib/search/web-research";
 
@@ -17,6 +19,65 @@ describe("shouldResearchOnGoogle", () => {
     expect(
       shouldResearchOnGoogle("Help me price tutoring in Johannesburg"),
     ).toBe(true);
+  });
+});
+
+describe("questionNeedsCurrentFacts", () => {
+  it("selects fee and date questions and skips a greeting", () => {
+    expect(questionNeedsCurrentFacts("hi there")).toBe(false);
+    expect(
+      questionNeedsCurrentFacts("What is the CIPC annual return fee in 2026?"),
+    ).toBe(true);
+  });
+});
+
+describe("buildWebResearchSystemContext", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("puts mocked Google hits into the reply context", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("customsearch")) {
+          return Response.json({
+            items: [
+              {
+                title: "CIPC",
+                link: "https://www.cipc.co.za/fees",
+                snippet: "Annual return fee is R100",
+              },
+            ],
+          });
+        }
+        return Response.json({ data: [] });
+      }),
+    );
+    const block = await buildWebResearchSystemContext(
+      "What is the CIPC annual return fee in 2026?",
+      undefined,
+      {
+        GOOGLE_SEARCH_API_KEY: "test-key",
+        GOOGLE_SEARCH_ENGINE_ID: "test-cx",
+      },
+    );
+    expect(block).toContain("https://www.cipc.co.za/fees");
+    expect(block).toContain("Annual return fee is R100");
+  });
+
+  it("names the Google env vars and still calls Reddit when the key is missing", async () => {
+    const fetchMock = vi.fn(async () => Response.json({ data: [] }));
+    vi.stubGlobal("fetch", fetchMock);
+    const block = await buildWebResearchSystemContext(
+      "What is the CIPC annual return fee in 2026?",
+      undefined,
+      {},
+    );
+    expect(block).toContain("GOOGLE_SEARCH_API_KEY");
+    expect(block).toContain("GOOGLE_SEARCH_ENGINE_ID");
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain("pullpush.io");
   });
 });
 

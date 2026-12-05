@@ -264,6 +264,23 @@ const MATHS_ASSIGNMENT = [
   "b) Set up and evaluate the definite integral representing the total distance travelled.",
 ].join("\n");
 
+it("keeps a housing tender a housing tender when the pack says assignment", () => {
+  const brief = heuristicDocumentBrief(
+    [
+      "INVITATION TO TENDER",
+      "Appointment and assignment of a service provider for social housing units",
+      "Issued by the Department of Human Settlements",
+      "Bid number: DHS/HSG/14",
+      "Closing date: 30 January 2027",
+      "Returnable: SBD1",
+    ].join("\n"),
+    "housing-tender.pdf",
+  );
+  expect(brief.documentKind).toBe("tender");
+  expect(brief.summary.toLowerCase()).toContain("housing");
+  expect(brief.summary).not.toMatch(/school|academic assignment|not a fillable form/i);
+});
+
 it("briefs an insurance application as an application, not coursework", () => {
   const text = [
     "Metropolitan Life",

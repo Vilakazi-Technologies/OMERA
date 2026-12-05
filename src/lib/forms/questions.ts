@@ -7,6 +7,11 @@
  */
 
 import { preserveAnswer } from "@/lib/forms/answers";
+import {
+  isCompanyRegistrationLabel,
+  pairRegistrationIdentity,
+  RECORDED_LEGAL_NAME,
+} from "@/lib/forms/registration-identity";
 
 export type QuestionField = {
   id: string;
@@ -41,14 +46,24 @@ export function activeQuestion(flow: QuestionFlow): ActiveQuestion | null {
   };
 }
 
-/** Record an answer and advance. The value is preserved, never inferred. */
+function recordedAnswer(
+  field: QuestionField,
+  rawValue: string | boolean,
+): string | boolean {
+  if (typeof rawValue === "boolean") return rawValue;
+  const preserved = preserveAnswer(rawValue);
+  if (!isCompanyRegistrationLabel(field.label)) return preserved;
+  return pairRegistrationIdentity(preserved, RECORDED_LEGAL_NAME) ?? preserved;
+}
+
+/** Record an answer and advance. Registration answers keep the quotation legal name. */
 export function answerQuestion(
   flow: QuestionFlow,
   rawValue: string | boolean,
 ): QuestionFlow {
   const field = flow.fields[flow.currentIndex];
   if (!field) throw new Error("NO_ACTIVE_QUESTION");
-  const value = typeof rawValue === "boolean" ? rawValue : preserveAnswer(rawValue);
+  const value = recordedAnswer(field, rawValue);
   return {
     ...flow,
     fields: flow.fields.map((entry, index) =>
@@ -80,7 +95,7 @@ export function editAnswer(
 ): QuestionFlow {
   const field = flow.fields[index];
   if (!field) throw new Error("UNKNOWN_QUESTION_INDEX");
-  const value = typeof rawValue === "boolean" ? rawValue : preserveAnswer(rawValue);
+  const value = recordedAnswer(field, rawValue);
   return {
     ...flow,
     fields: flow.fields.map((entry, position) =>
