@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildSpreadsheetCharts } from "@/lib/csv/build-charts";
 import {
   columnStatistics,
+  detectCsvDelimiter,
   formatMoney,
   parseCsvNumber,
   parseCsvText,
@@ -24,6 +25,59 @@ describe("parseCsvText", () => {
     const table = parseCsvText("item;amount\nWidget;1200,50");
     expect(table.headers).toEqual(["item", "amount"]);
     expect(table.rows[0]).toEqual(["Widget", "1200,50"]);
+  });
+
+  it("detects and splits tab-separated files", () => {
+    expect(detectCsvDelimiter("a\tb\n1\t2")).toBe("\t");
+    const table = parseCsvText("a\tb\n1\t2");
+    expect(table.headers).toEqual(["a", "b"]);
+    expect(table.rows).toEqual([["1", "2"]]);
+  });
+
+  it("only lets tabs win when they are strictly most frequent", () => {
+    expect(detectCsvDelimiter("a,b\tc\n1,2\t3")).toBe(",");
+  });
+
+  it("finds the real header below title rows", () => {
+    const table = parseCsvText(
+      [
+        "Sales report",
+        "Generated 2026-01-01",
+        "Item,Qty,Amount",
+        "Widget,2,150",
+        "Gadget,3,250",
+      ].join("\n"),
+    );
+    expect(table.headers).toEqual(["Item", "Qty", "Amount"]);
+    expect(table.rows).toEqual([
+      ["Widget", "2", "150"],
+      ["Gadget", "3", "250"],
+    ]);
+  });
+
+  it("keeps row 0 as header when the first data row has no numeric cell", () => {
+    // A sparse first data row must not make a later data row look like the header.
+    const table = parseCsvText(
+      "Name,Phone,Email\nIncomplete Only,,\nNomsa Dlamini,0831112222,nomsa@example.com\nSecond Person,0840000000,second@example.com",
+    );
+    expect(table.headers).toEqual(["Name", "Phone", "Email"]);
+    expect(table.rows).toHaveLength(3);
+    expect(table.rows[0][0]).toBe("Incomplete Only");
+  });
+
+  it("falls back to the first row for single-column files", () => {
+    const table = parseCsvText("Title\nWidget\nGadget");
+    expect(table.headers).toEqual(["Title"]);
+    expect(table.rows).toEqual([["Widget"], ["Gadget"]]);
+  });
+
+  it("falls back to the first row for all-text tables", () => {
+    const table = parseCsvText("a,b\nx,y\nz,w");
+    expect(table.headers).toEqual(["a", "b"]);
+    expect(table.rows).toEqual([
+      ["x", "y"],
+      ["z", "w"],
+    ]);
   });
 });
 

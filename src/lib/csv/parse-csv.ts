@@ -6,14 +6,16 @@ export type CsvTable = {
 const MAX_ROWS = 5000;
 const MAX_COLS = 64;
 
-export type CsvDelimiter = "," | ";";
+export type CsvDelimiter = "," | ";" | "\t";
 
-/** Header-row sniff: semicolon wins only when it is more common than comma. */
+/** Delimiter vote on the first non-empty line: a delimiter wins only when strictly most frequent. */
 export function detectCsvDelimiter(raw: string): CsvDelimiter {
   const text = raw.replace(/^\uFEFF/, "");
   let commas = 0;
   let semis = 0;
+  let tabs = 0;
   let inQuotes = false;
+  let lineHasContent = false;
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i];
     const next = text[i + 1];
@@ -27,16 +29,55 @@ export function detectCsvDelimiter(raw: string): CsvDelimiter {
     }
     if (ch === '"') {
       inQuotes = true;
+      lineHasContent = true;
       continue;
     }
-    if (ch === "\n" || ch === "\r") break;
+    if (ch === "\n" || ch === "\r") {
+      if (!lineHasContent) {
+        commas = 0;
+        semis = 0;
+        tabs = 0;
+        continue;
+      }
+      break;
+    }
+    if (ch !== " " && ch !== "\t" && ch !== "\u00A0") lineHasContent = true;
     if (ch === ",") commas += 1;
     if (ch === ";") semis += 1;
+    if (ch === "\t") tabs += 1;
   }
+  if (tabs > commas && tabs > semis) return "\t";
   return semis > commas ? ";" : ",";
 }
 
-/** Parse a simple RFC-style CSV (comma or semicolon, optional quotes). */
+/**
+ * Header-row sniff over the first up to 5 rows: the first row with >=2
+ * non-empty cells, >=60% non-numeric cells, and a numeric cell in the next
+ * row. Falls back to row 0 (covers all-text and single-column files).
+ * If row 0 already looks like a header on the cell criteria alone it is
+ * kept, so a sparse first data row cannot promote a later data row to
+ * header; single-cell title rows above a real header are still skipped.
+ */
+function looksLikeHeader(row: string[]): boolean {
+  const cells = row.map((c) => c.trim()).filter(Boolean);
+  if (cells.length < 2) return false;
+  const nonNumeric = cells.filter((c) => parseCsvNumber(c) === null).length;
+  return nonNumeric / cells.length >= 0.6;
+}
+
+function findHeaderRowIndex(rows: string[][]): number {
+  if (rows.length > 0 && looksLikeHeader(rows[0])) return 0;
+  const limit = Math.min(5, rows.length - 1);
+  for (let i = 1; i < limit; i += 1) {
+    if (!looksLikeHeader(rows[i])) continue;
+    const next = rows[i + 1];
+    if (!next.some((c) => parseCsvNumber(c) !== null)) continue;
+    return i;
+  }
+  return 0;
+}
+
+/** Parse a simple RFC-style CSV (comma, semicolon, or tab, optional quotes). */
 export function parseCsvText(raw: string, delimiter?: CsvDelimiter): CsvTable {
   const text = raw.replace(/^\uFEFF/, "").trim();
   if (!text) return { headers: [], rows: [] };
@@ -99,8 +140,11 @@ export function parseCsvText(raw: string, delimiter?: CsvDelimiter): CsvTable {
     return copy;
   });
 
-  const headers = normalized[0].map((h, index) => h || `Column ${index + 1}`);
-  const dataRows = normalized.slice(1);
+  const headerIndex = findHeaderRowIndex(normalized);
+  const headers = normalized[headerIndex].map(
+    (h, index) => h || `Column ${index + 1}`,
+  );
+  const dataRows = normalized.slice(headerIndex + 1);
   return { headers, rows: dataRows };
 }
 
