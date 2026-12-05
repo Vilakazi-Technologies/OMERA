@@ -59,6 +59,7 @@ describe("buildWebResearchSystemContext", () => {
       "What is the CIPC annual return fee in 2026?",
       undefined,
       {
+        NODE_ENV: "test",
         GOOGLE_SEARCH_API_KEY: "test-key",
         GOOGLE_SEARCH_ENGINE_ID: "test-cx",
       },
@@ -73,11 +74,12 @@ describe("buildWebResearchSystemContext", () => {
     const block = await buildWebResearchSystemContext(
       "What is the CIPC annual return fee in 2026?",
       undefined,
-      {},
+      { NODE_ENV: "test" },
     );
     expect(block).toContain("GOOGLE_SEARCH_API_KEY");
     expect(block).toContain("GOOGLE_SEARCH_ENGINE_ID");
-    expect(String(fetchMock.mock.calls[0]?.[0])).toContain("pullpush.io");
+    const calls = fetchMock.mock.calls as unknown as Array<[RequestInfo | URL]>;
+    expect(String(calls[0]?.[0])).toContain("pullpush.io");
   });
 });
 
