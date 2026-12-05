@@ -624,8 +624,9 @@ export default function FormFillPage() {
               </h2>
               <p className="mt-2 text-sm text-slate-400">
                 Tenders, RFPs, RFQs, RFB/RFI/EOI packs, applications, and
-                ordinary forms. Upload a PDF or a Word file (.doc, .docx).
-                Omera reads the document, says what it is, then asks the blanks.
+                ordinary forms. Upload a PDF, a Word file (.doc, .docx),
+                or an Excel spreadsheet (.xlsx). Omera reads the document,
+                says what it is, then asks the blanks.
                 You can speak an answer and confirm it before it is saved.
                 Max {FORM_PDF_FILE_LIMIT_MB}&nbsp;MB. Unlock passworded PDFs first.
               </p>
@@ -635,7 +636,7 @@ export default function FormFillPage() {
                   ref={fileInputRef}
                   type="file"
                   className="hidden"
-                  accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                  accept=".pdf,.doc,.docx,.xlsx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                   disabled={uploading}
                   aria-busy={uploading}
                   onChange={(e) => {

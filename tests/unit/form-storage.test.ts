@@ -107,6 +107,21 @@ it("uploads as application/pdf even when the caller passed octet-stream", async 
   expect((bucket.bodies[0] as Blob).type).toBe(FORM_PDF_CONTENT_TYPE);
 });
 
+it("uploads spreadsheet bytes with the spreadsheet mime when the caller passes it", async () => {
+  const XLSX_MIME =
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+  const bucket = fakeBucket();
+  await storeOriginal(bucket, {
+    userId: "omera-user-1",
+    sessionId: "session-9",
+    fileName: "pricing.xlsx",
+    bytes: new Uint8Array([0x50, 0x4b, 0x03, 0x04]),
+    contentType: XLSX_MIME,
+  });
+  expect(bucket.contentTypes).toEqual([XLSX_MIME]);
+  expect((bucket.bodies[0] as Blob).type).toBe(XLSX_MIME);
+});
+
 it("retries a transient storage error once", async () => {
   const bucket = fakeBucket({ failTimes: 1 });
   const path = await storeOriginal(bucket, {

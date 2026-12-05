@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import JSZip from "jszip";
 import { beforeEach, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/auth/require-identity", () => ({
@@ -70,6 +71,30 @@ const PDF_BYTES = new Uint8Array([
 
 const PRIVACY_MARKER = "SECRET_MARKER_analyze_7c2e";
 
+const XLSX_MIME =
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+async function buildXlsxBytes(): Promise<Uint8Array> {
+  const zip = new JSZip();
+  zip.file(
+    "xl/workbook.xml",
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+  );
+  zip.file(
+    "xl/_rels/workbook.xml.rels",
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`,
+  );
+  zip.file(
+    "xl/worksheets/sheet1.xml",
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>` +
+      `<row r="1"><c r="A1" t="inlineStr"><is><t>Item</t></is></c><c r="B1" t="inlineStr"><is><t>Qty</t></is></c><c r="C1" t="inlineStr"><is><t>Unit price</t></is></c></row>` +
+      `<row r="2"><c r="A2" t="inlineStr"><is><t>Widget</t></is></c><c r="B2" t="inlineStr"><is><t>2</t></is></c><c r="C2" t="inlineStr"><is><t>12.5</t></is></c></row>` +
+      `<row r="3"><c r="A3" t="inlineStr"><is><t>Gadget</t></is></c><c r="B3" t="inlineStr"><is><t>1</t></is></c><c r="C3" t="inlineStr"><is><t>4</t></is></c></row>` +
+      `</sheetData></worksheet>`,
+  );
+  return zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
+}
+
 const DEFS = [
   { id: "full_name", kind: "text", required: true, initialValue: "" },
 ];
@@ -106,17 +131,25 @@ function postPdf(
 function fakeBucket(state: {
   uploaded: string[];
   removed: string[];
+  contentTypes: string[];
   failUpload?: boolean;
   uploadError?: unknown;
 }) {
   return {
-    upload: vi.fn(async (path: string) => {
-      if (state.failUpload) {
-        return { error: state.uploadError ?? new Error("disk full") };
-      }
-      state.uploaded.push(path);
-      return { error: null };
-    }),
+    upload: vi.fn(
+      async (
+        path: string,
+        _bytes?: unknown,
+        opts?: { contentType?: string },
+      ) => {
+        if (state.failUpload) {
+          return { error: state.uploadError ?? new Error("disk full") };
+        }
+        state.uploaded.push(path);
+        state.contentTypes.push(opts?.contentType ?? "");
+        return { error: null };
+      },
+    ),
     remove: vi.fn(async (paths: string[]) => {
       state.removed.push(...paths);
       return { error: null };
@@ -127,6 +160,7 @@ function fakeBucket(state: {
 const bucketState = {
   uploaded: [] as string[],
   removed: [] as string[],
+  contentTypes: [] as string[],
   failUpload: false,
   uploadError: undefined as unknown,
 };
@@ -134,6 +168,7 @@ const bucketState = {
 beforeEach(() => {
   bucketState.uploaded.length = 0;
   bucketState.removed.length = 0;
+  bucketState.contentTypes.length = 0;
   bucketState.failUpload = false;
   bucketState.uploadError = undefined;
   vi.mocked(requireIdentity).mockResolvedValue({
@@ -391,6 +426,27 @@ it("acroform_widgets_still_pick_up_printed_blanks", async () => {
   expect(created.fields.find((field) => field.id === "full_name")).toBeTruthy();
   expect(created.fields.map((field) => field.label).join(" ")).toMatch(/CSD/i);
   expect(created.fields.some((field) => field.kind === "signature")).toBe(true);
+});
+
+it("an_xlsx_pricing_sheet_creates_a_flat_session_with_header_questions", async () => {
+  const bytes = await buildXlsxBytes();
+  const response = await POST(
+    postPdf(bytes, { fileName: "pricing.xlsx", mime: XLSX_MIME }),
+  );
+  expect(response.status).toBe(201);
+  const body = (await response.json()) as {
+    hasFillableQuestions: boolean;
+    fields: Array<{ label: string; kind?: string }>;
+  };
+  expect(body.hasFillableQuestions).toBe(true);
+  expect(body.fields.map((field) => field.label)).toContain("Unit price");
+  expect(vi.mocked(inspectPdfFields)).not.toHaveBeenCalled();
+  const created = vi.mocked(createFormSession).mock.calls.at(-1)?.[0] as {
+    documentKind: string;
+  };
+  expect(created.documentKind).toBe("flat");
+  expect(bucketState.uploaded[0]).toContain("pricing.xlsx");
+  expect(bucketState.contentTypes).toEqual([XLSX_MIME]);
 });
 
 it("an_unsupported_format_returns_415", async () => {

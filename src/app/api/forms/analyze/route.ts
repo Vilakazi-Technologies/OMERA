@@ -29,7 +29,13 @@ import {
   NO_FILL_IN_PLACES_MESSAGE,
   scanNeedsVisionKeyMessage,
 } from "@/lib/forms/form-errors";
-import { classifyReceivedFile } from "@/lib/forms/received-document";
+import {
+  classifyReceivedFile,
+  DOC_MIME,
+  DOCX_MIME,
+  XLSX_MIME,
+  type ReceivedKind,
+} from "@/lib/forms/received-document";
 import { prepareTextForm } from "@/lib/forms/text-session";
 import {
   FORMS_BUCKET,
@@ -155,10 +161,24 @@ function classifyInspectError(error: unknown): string {
   return "MALFORMED_PDF";
 }
 
+function contentTypeForKind(kind: ReceivedKind): string {
+  switch (kind) {
+    case "xlsx":
+      return XLSX_MIME;
+    case "docx":
+      return DOCX_MIME;
+    case "doc":
+      return DOC_MIME;
+    case "pdf":
+      return "application/pdf";
+  }
+}
+
 async function publishAnalyzedUpload(input: {
   userId: string;
   fileName: string;
   bytes: Uint8Array;
+  contentType: string;
   fields: StoredFormField[];
   languageId: string;
   documentKind: FormDocumentKind;
@@ -177,7 +197,7 @@ async function publishAnalyzedUpload(input: {
       sessionId,
       fileName: input.fileName,
       bytes: input.bytes,
-      contentType: "application/pdf",
+      contentType: input.contentType,
     });
   } catch (error) {
     console.error(
@@ -264,7 +284,9 @@ export async function POST(request: Request) {
         ? "form.docx"
         : received.kind === "doc"
           ? "form.doc"
-          : "form.pdf");
+          : received.kind === "xlsx"
+            ? "form.xlsx"
+            : "form.pdf");
 
     if (received.kind !== "pdf" || !received.trustedPdf) {
       const prepared = await prepareTextForm({
@@ -277,6 +299,7 @@ export async function POST(request: Request) {
         userId: identity.userId,
         fileName,
         bytes: file.bytes,
+        contentType: contentTypeForKind(received.kind),
         fields: prepared.fields,
         languageId,
         documentKind: "flat",
@@ -378,6 +401,7 @@ export async function POST(request: Request) {
       userId: identity.userId,
       fileName,
       bytes: file.bytes,
+      contentType: "application/pdf",
       fields: interpreted,
       languageId,
       documentKind,

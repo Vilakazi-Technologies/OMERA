@@ -7,6 +7,30 @@
 
 export const FORMS_BUCKET = "omera-forms";
 export const FORM_PDF_CONTENT_TYPE = "application/pdf";
+export const FORM_DOC_CONTENT_TYPE = "application/msword";
+export const FORM_DOCX_CONTENT_TYPE =
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+export const FORM_XLSX_CONTENT_TYPE =
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+/**
+ * Mimes we are willing to store an original under. Anything else (notably
+ * a caller-supplied application/octet-stream) is coerced to PDF, which
+ * the bucket has always allowed; the spreadsheet mime is honored so .xlsx
+ * originals are stored honestly once the bucket allow-list permits it.
+ */
+const STORABLE_CONTENT_TYPES = new Set([
+  FORM_PDF_CONTENT_TYPE,
+  FORM_DOC_CONTENT_TYPE,
+  FORM_DOCX_CONTENT_TYPE,
+  FORM_XLSX_CONTENT_TYPE,
+]);
+
+function storableContentType(contentType: string | undefined): string {
+  return contentType && STORABLE_CONTENT_TYPES.has(contentType)
+    ? contentType
+    : FORM_PDF_CONTENT_TYPE;
+}
 
 export type FormsBucket = {
   upload(
@@ -126,8 +150,8 @@ function isTransientStorageError(error: unknown): boolean {
   );
 }
 
-function pdfBlob(bytes: Uint8Array): Blob {
-  return new Blob([Buffer.from(bytes)], { type: FORM_PDF_CONTENT_TYPE });
+function originalBlob(bytes: Uint8Array, contentType: string): Blob {
+  return new Blob([Buffer.from(bytes)], { type: contentType });
 }
 
 /** Store the original bytes before the session becomes usable. */
@@ -142,8 +166,9 @@ export async function storeOriginal(
   },
 ): Promise<string> {
   const path = buildStoragePath(input);
-  const body = pdfBlob(input.bytes);
-  const options = { contentType: FORM_PDF_CONTENT_TYPE, upsert: false };
+  const contentType = storableContentType(input.contentType);
+  const body = originalBlob(input.bytes, contentType);
+  const options = { contentType, upsert: false };
 
   let { error } = await bucket.upload(path, body, options);
   if (error && isTransientStorageError(error)) {

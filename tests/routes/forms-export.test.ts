@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import JSZip from "jszip";
 import { PDFDocument } from "pdf-lib";
 import { beforeEach, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
@@ -31,6 +32,16 @@ async function fixturePdf(): Promise<Uint8Array> {
   method.addOptions(["Email", "Phone"]);
   method.addToPage(page, { x: 40, y: 600, width: 200, height: 24 });
   return pdf.save();
+}
+
+async function buildXlsxBytes(): Promise<Uint8Array> {
+  const zip = new JSZip();
+  zip.file("xl/workbook.xml", "<workbook><sheets/></workbook>");
+  zip.file(
+    "xl/worksheets/sheet1.xml",
+    "<worksheet><sheetData/></worksheet>",
+  );
+  return zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
 }
 
 function sessionFor(
@@ -199,6 +210,27 @@ it("a_flat_session_appends_an_answers_page", async () => {
   const bytes = new Uint8Array(await response.arrayBuffer());
   const filled = await PDFDocument.load(bytes);
   expect(filled.getPageCount()).toBe(2);
+});
+
+it("an_xlsx_session_exports_an_answers_only_pdf", async () => {
+  const source = await buildXlsxBytes();
+  const xlsxSession = {
+    ...sessionFor(source, { full_name: "Thendo", method: "Email" }),
+    fileName: "pricing.xlsx",
+    storagePath: "omera-user-1/session-1/pricing.xlsx",
+    documentKind: "flat" as const,
+  };
+  vi.mocked(getFormSession).mockResolvedValueOnce(xlsxSession);
+  vi.mocked(getSupabaseAdmin).mockReturnValueOnce(downloadFor(source));
+  const response = await GET(getRequest(), params);
+  expect(response.status).toBe(200);
+  expect(response.headers.get("X-Form-Export-Mode")).toBe("answers-pdf");
+  expect(response.headers.get("Content-Type")).toBe("application/pdf");
+  const disposition = response.headers.get("Content-Disposition") ?? "";
+  expect(disposition).toContain("-completed.pdf");
+  expect(disposition).not.toContain(".xlsx-completed");
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  expect(new TextDecoder().decode(bytes.slice(0, 5))).toBe("%PDF-");
 });
 
 it("an_incomplete_session_is_rejected_before_filling", async () => {

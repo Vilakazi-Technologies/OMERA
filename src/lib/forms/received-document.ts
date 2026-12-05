@@ -1,10 +1,11 @@
 /**
- * What people actually send: PDF, legacy Word (.doc), and Word (.docx).
+ * What people actually send: PDF, legacy Word (.doc), Word (.docx), and
+ * Excel spreadsheets (.xlsx).
  * Classification uses the name, the MIME type, and the file header.
  * A PDF or Word name is never treated as an unsupported format.
  */
 
-export type ReceivedKind = "pdf" | "docx" | "doc";
+export type ReceivedKind = "pdf" | "docx" | "doc" | "xlsx";
 
 export type ReceivedDocument = {
   kind: ReceivedKind;
@@ -20,9 +21,11 @@ const PDF_MIMES = new Set([
   "application/octet-stream",
 ]);
 
-const DOCX_MIME =
+export const DOCX_MIME =
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-const DOC_MIME = "application/msword";
+export const DOC_MIME = "application/msword";
+export const XLSX_MIME =
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
 function baseMime(contentType: string): string {
   return contentType.split(";")[0].trim().toLowerCase();
@@ -54,14 +57,27 @@ function looksLikeDocx(bytes: Uint8Array): boolean {
   return Buffer.from(slice).toString("latin1").includes("word/document.xml");
 }
 
+function looksLikeXlsx(bytes: Uint8Array): boolean {
+  if (!isZip(bytes)) return false;
+  const slice = bytes.subarray(0, Math.min(bytes.length, 80_000));
+  return Buffer.from(slice).toString("latin1").includes("xl/workbook.xml");
+}
+
 export function isPdfMagic(bytes: Uint8Array): boolean {
   if (bytes.length < 5) return false;
   return new TextDecoder().decode(bytes.slice(0, 5)) === "%PDF-";
 }
 
 /**
- * PDF and Word are always accepted. Other types return null so the route
- * can ask for a PDF or Word file without calling the upload a rejected format.
+ * PDF and Word are always accepted. Spreadsheets are accepted as zip
+ * workbooks (or named spreadsheet zips). Other types return null so the
+ * route can ask for a PDF, Word, or Excel file without calling the upload
+ * a rejected format.
+ *
+ * Order matters: pdf magic, then docx, then xlsx, then doc/OLE, then the
+ * pdf name/mime fallbacks. Checking docx before xlsx means a Word file
+ * that happens to carry an xl/ part is never stolen by the spreadsheet
+ * branch; real producers put only one of word/ or xl/workbook.xml in a zip.
  */
 export function classifyReceivedFile(input: {
   fileName: string;
@@ -78,6 +94,10 @@ export function classifyReceivedFile(input: {
   const namedDoc = ext === ".doc" || mime === DOC_MIME;
   if (namedDocx || looksLikeDocx(input.bytes)) {
     return { kind: "docx", trustedPdf: false };
+  }
+  const namedXlsx = ext === ".xlsx" || mime === XLSX_MIME;
+  if (looksLikeXlsx(input.bytes) || (namedXlsx && isZip(input.bytes))) {
+    return { kind: "xlsx", trustedPdf: false };
   }
   if (namedDoc || isOle(input.bytes)) {
     return { kind: "doc", trustedPdf: false };

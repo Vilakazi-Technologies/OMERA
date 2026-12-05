@@ -29,6 +29,8 @@ import { FORM_PDF_TEXT_CHAR_BUDGET } from "@/lib/forms/pdf-limits";
  * The budget is enforced from JSZip's uncompressedSize metadata before
  * each entry is materialized where that metadata is available, throwing
  * Error("SPREADSHEET_TOO_LARGE") instead of decompressing unboundedly.
+ * Declared uncompressed sizes are trusted for the pre-check; patched
+ * headers fail closed via JSZip size-mismatch.
  *
  * JSZip only offers an async unzip API, so these readers return promises.
  * Throws Error("EMPTY_SPREADSHEET") when there is no worksheet, no sheet

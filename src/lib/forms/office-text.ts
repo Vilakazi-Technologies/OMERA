@@ -1,3 +1,4 @@
+import { spreadsheetToText } from "@/lib/csv/read-spreadsheet";
 import { FORM_PDF_TEXT_CHAR_BUDGET } from "@/lib/forms/pdf-limits";
 
 function clip(text: string): string {
@@ -23,6 +24,33 @@ export async function extractDocxText(bytes: Uint8Array): Promise<string> {
   return clip(result.value ?? "");
 }
 
+function safeErrorLabel(error: unknown): string {
+  if (error instanceof Error) {
+    if (
+      error.message === "EMPTY_SPREADSHEET" ||
+      error.message === "SPREADSHEET_TOO_LARGE"
+    ) {
+      return error.message;
+    }
+    return error.name;
+  }
+  return "UnknownError";
+}
+
+/**
+ * Sheet rows as text. Empty or over-budget workbooks return "" — callers
+ * brief them as thin/no-fields rather than showing printable zip garbage.
+ * Never fall back to printableExcerpt for zip bytes.
+ */
+export async function extractXlsxText(bytes: Uint8Array): Promise<string> {
+  try {
+    return clip(await spreadsheetToText(bytes));
+  } catch (error) {
+    console.error("[forms/office-text]", "xlsx", safeErrorLabel(error));
+    return "";
+  }
+}
+
 export async function extractDocText(bytes: Uint8Array): Promise<string> {
   const loaded = await import("word-extractor");
   const WordExtractor =
@@ -42,9 +70,15 @@ type WordExtractorLike = {
 };
 
 export async function readOfficeText(
-  kind: "docx" | "doc",
+  kind: "docx" | "doc" | "xlsx",
   bytes: Uint8Array,
 ): Promise<string> {
+  if (kind === "xlsx") {
+    // extractXlsxText already swallows EMPTY_SPREADSHEET /
+    // SPREADSHEET_TOO_LARGE to "" and logs only a safe label; zip bytes
+    // must never fall through to printableExcerpt below.
+    return extractXlsxText(bytes);
+  }
   try {
     const text = kind === "docx" ? await extractDocxText(bytes) : await extractDocText(bytes);
     if (text.trim()) return text;

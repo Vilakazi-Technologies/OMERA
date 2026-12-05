@@ -67,11 +67,11 @@ export function formErrorMessage(code: string | undefined, fallback: string): st
     case "PDF_FIELD_LIMIT":
       return "This form has more questions than Omera can take in one pass. Upload the returnable section only, then try again.";
     case "UNSUPPORTED_FORMAT":
-      return "Choose a PDF or a Word document (.pdf, .doc, or .docx).";
+      return "Choose a PDF, a Word document, or an Excel spreadsheet (.pdf, .doc, .docx, or .xlsx).";
     case "INVALID_MULTIPART":
     case "NO_FILE":
     case "EMPTY_FILE":
-      return "Choose the PDF or Word file again and retry.";
+      return "Choose the PDF, Word, or Excel file again and retry.";
     case "NETWORK_ERROR":
       return "The upload did not reach Omera. Check your connection and try again.";
     case "UPLOAD_FAILED":

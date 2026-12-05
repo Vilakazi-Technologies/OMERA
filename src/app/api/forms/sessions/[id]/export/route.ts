@@ -56,7 +56,7 @@ const FILL_ERRORS = new Set([
 function safeFileName(fileName: string, extension: "pdf" | "docx"): string {
   const base =
     fileName
-      .replace(/\.(pdf|docx?)$/i, "")
+      .replace(/\.(pdf|docx?|xlsx)$/i, "")
       .replace(/[^\w.\-]+/g, "_")
       .slice(0, 80) || "form";
   return `${base}-completed.${extension}`;
@@ -124,11 +124,18 @@ export async function GET(_req: Request, { params }: Params) {
       bytes: original,
     });
     const word = received?.kind === "doc" || received?.kind === "docx";
+    const spreadsheet = received?.kind === "xlsx";
     let filled: Uint8Array;
     let exportMode: "acroform" | "appendix" | "docx" | "answers-pdf" = "acroform";
     let contentType = "application/pdf";
     let downloadName = safeFileName(session.fileName, "pdf");
-    if (word) {
+    if (spreadsheet) {
+      // A spreadsheet original cannot take the Word path, and the flat
+      // appendix path expects PDF bytes. Export the answers as their
+      // own PDF — same honesty as a flat PDF, from stored-byte class only.
+      filled = await buildAnswersOnlyPdf(session.fields, answers, fontBytes);
+      exportMode = "answers-pdf";
+    } else if (word) {
       try {
         filled = await buildCompletedDocx({
           fileName: session.fileName,
