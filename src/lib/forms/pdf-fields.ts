@@ -87,7 +87,9 @@ function describe(field: PDFField): PdfFieldInfo | null {
   if (field instanceof PDFButton || field.isReadOnly()) return null;
   const base = { id: field.getName(), required: field.isRequired() };
   if (field instanceof PDFTextField) {
-    if (field.isRichFormatted()) throw new Error("UNSUPPORTED_FIELD_TYPE");
+    // Rich-formatted text is skipped, not fatal: one such field must not
+    // discard every supported field on the form.
+    if (field.isRichFormatted()) return null;
     return withWidgetLabel(
       { ...base, kind: "text", initialValue: field.getText() ?? "", maxLength: field.getMaxLength() },
       tooltip,
@@ -100,7 +102,7 @@ function describe(field: PDFField): PdfFieldInfo | null {
     );
   }
   if (field instanceof PDFDropdown) {
-    if (field.isMultiselect() || field.isEditable()) throw new Error("UNSUPPORTED_FIELD_TYPE");
+    if (field.isMultiselect() || field.isEditable()) return null;
     return withWidgetLabel(
       { ...base, kind: "choice", options: field.getOptions(), initialValue: field.getSelected()[0] ?? "" },
       tooltip,
@@ -112,19 +114,52 @@ function describe(field: PDFField): PdfFieldInfo | null {
       tooltip,
     );
   }
-  throw new Error("UNSUPPORTED_FIELD_TYPE");
+  // Unknown/other field types (e.g. option lists) are skipped like the
+  // unsupported cases above instead of losing the whole form.
+  return null;
+}
+
+/**
+ * Many producers put FT (and T/TU) on the parent field dict and leave the
+ * widget with only appearance/Rect. Walk widget -> Parent chain (max 5 hops)
+ * so each key falls back to the nearest ancestor that carries it; the
+ * widget's own values take precedence because it is first in the chain.
+ */
+function widgetDictChain(annot: PDFDict): PDFDict[] {
+  const chain: PDFDict[] = [annot];
+  let current: PDFDict = annot;
+  for (let hop = 0; hop < 5; hop += 1) {
+    const parent = current.lookupMaybe(PDFName.of("Parent"), PDFDict);
+    if (!parent || chain.includes(parent)) break;
+    chain.push(parent);
+    current = parent;
+  }
+  return chain;
+}
+
+function chainDictText(chain: PDFDict[], key: string): string | undefined {
+  for (const dict of chain) {
+    const text = pdfDictText(dict, key);
+    if (text) return text;
+  }
+  return undefined;
 }
 
 function describeWidgetAnnot(annot: PDFDict, index: number): PdfFieldInfo | null {
   const subtype = annot.lookupMaybe(PDFName.of("Subtype"), PDFName);
   if (subtype && subtype.toString() !== "/Widget") return null;
-  const ft = annot.lookupMaybe(PDFName.of("FT"), PDFName)?.toString();
+  const chain = widgetDictChain(annot);
+  let ft: string | undefined;
+  for (const dict of chain) {
+    ft = dict.lookupMaybe(PDFName.of("FT"), PDFName)?.toString();
+    if (ft) break;
+  }
   if (!ft) return null;
   const id =
-    pdfDictText(annot, "T") ??
-    pdfDictText(annot, "TM") ??
+    chainDictText(chain, "T") ??
+    chainDictText(chain, "TM") ??
     `widget_${index}`;
-  const tooltip = widgetLabelFromDict(annot);
+  const tooltip = chainDictText(chain, "TU") ?? chainDictText(chain, "TM");
   const required = false;
   if (ft === "/Sig") {
     return withWidgetLabel({ id, kind: "signature", required, initialValue: "" }, tooltip);

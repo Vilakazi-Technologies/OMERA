@@ -536,7 +536,7 @@ it.each([false, true])("rejects a form with no supported fillable fields (ignore
 });
 
 it.each(["rich text", "editable dropdown", "multiselect dropdown", "option list"])(
-  "rejects real library %s fields", async (kind) => {
+  "skips a lone real library %s field, leaving no fillable fields", async (kind) => {
     const pdf = await PDFDocument.create();
     pdf.addPage([200, 200]);
     const form = pdf.getForm();
@@ -548,9 +548,102 @@ it.each(["rich text", "editable dropdown", "multiselect dropdown", "option list"
       if (kind === "editable dropdown") dropdown.enableEditing();
       else dropdown.enableMultiselect();
     }
-    await rejectBoth(await pdf.save(), "UNSUPPORTED_FIELD_TYPE");
+    await rejectBoth(await pdf.save(), "NO_FILLABLE_FIELDS");
   },
 );
+
+async function mixedToleranceFixture() {
+  const pdf = await PDFDocument.create();
+  const page = pdf.addPage([600, 800]);
+  const form = pdf.getForm();
+  const name = form.createTextField("name");
+  name.setText("Initial name");
+  name.addToPage(page, { x: 40, y: 700, width: 350, height: 24 });
+  const permission = form.createCheckBox("permission");
+  permission.addToPage(page, { x: 40, y: 650, width: 20, height: 20 });
+  const rich = form.createTextField("rich_notes");
+  // setText converts rich fields back to plain text, so enable rich
+  // formatting last or the fixture would not actually be rich-formatted.
+  rich.setText("Keep exactly");
+  rich.addToPage(page, { x: 40, y: 600, width: 350, height: 24 });
+  rich.enableRichFormatting();
+  const category = form.createDropdown("category");
+  category.addOptions(["A", "B"]);
+  category.enableMultiselect();
+  category.select("A");
+  category.addToPage(page, { x: 40, y: 550, width: 200, height: 24 });
+  return pdf.save();
+}
+
+it("inspects only supported fields from a mixed form, skipping rich text and multiselect", async () => {
+  const fields = await inspectPdfFields(await mixedToleranceFixture());
+  expect(fields.map((field) => field.id)).toEqual(["name", "permission"]);
+  expect(fields.map((field) => field.kind)).toEqual(["text", "checkbox"]);
+});
+
+it("fills supported fields in a mixed form and leaves unsupported values untouched", async () => {
+  const source = await mixedToleranceFixture();
+  const output = await fillPdfFields(
+    source,
+    { name: "Filled name", permission: true },
+    await fontFixture,
+  );
+  const form = (await PDFDocument.load(output)).getForm();
+  expect(form.getTextField("name").getText()).toBe("Filled name");
+  expect(form.getCheckBox("permission").isChecked()).toBe(true);
+  expect(form.getTextField("rich_notes").getText()).toBe("Keep exactly");
+  expect(form.getDropdown("category").getSelected()).toEqual(["A"]);
+});
+
+async function widgetParentFixture(options: {
+  widgetFieldType?: string;
+  widgetName?: string;
+} = {}) {
+  const pdf = await PDFDocument.create();
+  const page = pdf.addPage([600, 800]);
+  const parent = pdf.context.obj({ FT: PDFName.of("Tx") });
+  parent.set(PDFName.of("T"), PDFHexString.fromText("parent.field"));
+  parent.set(PDFName.of("TU"), PDFHexString.fromText("Parent label"));
+  const parentRef = pdf.context.register(parent);
+  const widget: Record<string, unknown> = {
+    Type: PDFName.of("Annot"),
+    Subtype: PDFName.of("Widget"),
+    Rect: pdf.context.obj([40, 700, 240, 724]),
+    Parent: parentRef,
+    P: page.ref,
+  };
+  if (options.widgetFieldType) widget.FT = PDFName.of(options.widgetFieldType);
+  if (options.widgetName) widget.T = PDFHexString.fromText(options.widgetName);
+  const widgetRef = pdf.context.register(
+    pdf.context.obj(widget as never),
+  );
+  page.node.set(PDFName.of("Annots"), pdf.context.obj([widgetRef]));
+  pdf.getForm().acroForm.dict.set(PDFName.of("Fields"), pdf.context.obj([]));
+  return pdf.save();
+}
+
+it("reads FT/T/TU from a widget's Parent dict when the widget carries none itself", async () => {
+  const source = await widgetParentFixture();
+  // No AcroForm fields, so inspect must reach the page-widget path.
+  expect((await PDFDocument.load(source)).getForm().getFields()).toEqual([]);
+  expect(await inspectPdfFields(source)).toEqual([
+    expect.objectContaining({
+      id: "parent.field",
+      kind: "text",
+      widgetLabel: "Parent label",
+    }),
+  ]);
+});
+
+it("prefers a widget's own FT/T over its Parent dict's values", async () => {
+  const source = await widgetParentFixture({
+    widgetFieldType: "Btn",
+    widgetName: "own.field",
+  });
+  expect(await inspectPdfFields(source)).toEqual([
+    expect.objectContaining({ id: "own.field", kind: "checkbox" }),
+  ]);
+});
 
 it("treats signature widgets as typed-name fields and draws on export", async () => {
   const pdf = await PDFDocument.create();
