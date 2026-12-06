@@ -2,7 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
-import { resolveChatModelForRequest } from "@/lib/ai/model-catalog";
+import {
+  buildModelCatalog,
+  resolveChatModelForRequest,
+} from "@/lib/ai/model-catalog";
 
 const OPENROUTER_ENV = {
   NODE_ENV: "test",
@@ -60,6 +63,16 @@ describe("resolveChatModelForRequest", () => {
       provider: "xavani",
       modelId: "omera",
     });
+  });
+
+  it("xavani_catalog_description_does_not_include_the_live_model_name", () => {
+    const catalog = buildModelCatalog({
+      ...XAVANI_ENV,
+      XAVANI_MODEL: "some/live-model-slug",
+    });
+    const primary = catalog.models.find((m) => m.kind === "primary");
+    expect(primary?.description).not.toContain("some/live-model-slug");
+    expect(primary?.description).not.toContain("live-model");
   });
 
   it("keeps_xavani_on_the_primary_model_for_catalog_extension_slugs", () => {

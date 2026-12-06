@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import JSZip from "jszip";
 import { PDFDocument } from "pdf-lib";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -154,12 +154,14 @@ function downloadFor(bytes: Uint8Array | null) {
 function getRequest(): Request {
   return new Request(
     `https://omera.example/api/forms/sessions/${SESSION_ID}/export`,
+    { headers: { Origin: "https://omera.example" } },
   );
 }
 
 const params = { params: Promise.resolve({ id: SESSION_ID }) };
 
 beforeEach(() => {
+  process.env["APP_ORIGIN"] = "https://omera.example";
   vi.mocked(allowRequest).mockReturnValue(true);
   vi.mocked(requireIdentity).mockResolvedValue({
     userId: "omera-user-1",
@@ -168,6 +170,22 @@ beforeEach(() => {
   vi.mocked(updateFormSession).mockImplementation(
     async () => ({}) as never,
   );
+});
+
+afterEach(() => {
+  delete process.env["APP_ORIGIN"];
+});
+
+it("a_missing_origin_is_forbidden", async () => {
+  const response = await GET(
+    new Request(
+      `https://omera.example/api/forms/sessions/${SESSION_ID}/export`,
+    ),
+    params,
+  );
+  expect(response.status).toBe(403);
+  expect(await response.json()).toStrictEqual({ error: "ORIGIN_FORBIDDEN" });
+  expect(vi.mocked(getFormSession)).not.toHaveBeenCalled();
 });
 
 it("a_completed_session_returns_a_pdf", async () => {

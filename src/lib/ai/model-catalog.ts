@@ -67,13 +67,12 @@ export function buildModelCatalog(env: NodeJS.ProcessEnv = process.env): ModelCa
   const models: ModelCatalogEntry[] = [];
 
   if (provider === "xavani") {
-    const config = getXavaniConfig(env);
     models.push({
       id: OMERA_MODEL_ID,
       label: OMERA_PRIMARY_LABEL,
       kind: "primary",
       available: true,
-      description: `Xavani · ${config.model}`,
+      description: "Omera on Xavani",
     });
     for (const ext of EXTENSION_MODELS) {
       models.push({ ...ext, kind: "extension", available: false });

@@ -7,6 +7,7 @@ import {
   isClerkUserId,
   requireIdentity,
 } from "@/lib/auth/require-identity";
+import { requireRequestOrigin } from "@/lib/auth/request-origin";
 import { allowRequest } from "@/lib/limits/rate-limit";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import {
@@ -70,9 +71,10 @@ function safeFileName(fileName: string, extension: "pdf" | "docx"): string {
   return `${base}-completed.${extension}`;
 }
 
-export async function GET(_req: Request, { params }: Params) {
+export async function GET(req: Request, { params }: Params) {
   try {
     const identity = await requireIdentity();
+    requireRequestOrigin(req);
     if (isClerkUserId(identity.userId)) {
       throw new ApiError("SERVICE_UNAVAILABLE", 503);
     }

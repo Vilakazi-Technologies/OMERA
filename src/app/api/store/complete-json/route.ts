@@ -6,6 +6,8 @@ import {
 } from "@/lib/ai/openrouter-client";
 import { resolveOpenRouterModelId } from "@/lib/ai/openrouter-models";
 import { authorizeStoreGateway } from "@/lib/store-gateway/authorize";
+import { ApiError, apiErrorResponse } from "@/lib/http/api-error";
+import { readJsonBody } from "@/lib/http/read-body";
 
 export const runtime = "nodejs";
 
@@ -20,8 +22,15 @@ export async function POST(req: Request) {
 
   let body: { system?: string; user?: string };
   try {
-    body = await req.json();
-  } catch {
+    const raw = await readJsonBody(req, 256_000);
+    body =
+      raw && typeof raw === "object"
+        ? (raw as { system?: string; user?: string })
+        : {};
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 413) {
+      return apiErrorResponse(error);
+    }
     return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
   }
 
