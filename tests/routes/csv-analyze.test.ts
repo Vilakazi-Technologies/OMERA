@@ -88,6 +88,27 @@ describe("csv analyze route", () => {
     );
   });
 
+  it("accepts_an_xlsx_file_name_with_csv_body", async () => {
+    const response = await POST(
+      post({ fileName: "sales.xlsx", csv: "Item,Qty\nWidget,2\n", goal: "overview" }),
+    );
+    expect(response.status).toBe(200);
+    expect(vi.mocked(analyzeSpreadsheetCsv)).toHaveBeenCalledWith(
+      "Item,Qty\nWidget,2\n",
+      "sales.xlsx",
+      "overview",
+      expect.anything(),
+    );
+  });
+
+  it("accepts_an_uppercase_xlsx_file_name_with_csv_body", async () => {
+    const response = await POST(
+      post({ fileName: "SALES.XLSX", csv: "Item,Qty\nWidget,2\n", goal: "overview" }),
+    );
+    expect(response.status).toBe(200);
+    expect(vi.mocked(analyzeSpreadsheetCsv)).toHaveBeenCalled();
+  });
+
   it("denied_csv_quota_returns_429", async () => {
     vi.mocked(consumeQuota).mockResolvedValue({
       allowed: false,

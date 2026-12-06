@@ -15,6 +15,8 @@ import {
 } from "@/lib/csv/read-spreadsheet";
 
 const MAX_BYTES = 400_000;
+// Mirrors BODY_LIMIT in src/app/api/csv/analyze/route.ts.
+const CSV_BODY_LIMIT_BYTES = 512_000;
 const FILE_ACCEPT =
   ".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
@@ -63,6 +65,12 @@ export default function InsightsPage() {
         }
         return;
       }
+    }
+    if (new TextEncoder().encode(csv).byteLength > CSV_BODY_LIMIT_BYTES) {
+      setError(
+        "That converted spreadsheet is too large to analyse here. Reduce the number of rows or columns, then upload it again.",
+      );
+      return;
     }
     setPendingCsv(csv);
     setPendingFileName(file.name);

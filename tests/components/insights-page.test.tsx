@@ -151,6 +151,26 @@ describe("insights page", () => {
     );
   });
 
+  it("shows a too-large message instead of sending when the converted CSV exceeds the route limit", async () => {
+    const fetchFn = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({}),
+    }));
+    vi.stubGlobal("fetch", fetchFn);
+    const longCell = "x".repeat(520_000);
+    const rowsXml =
+      `<row r="1">${textCell(0, 1, "Item")}${textCell(1, 1, "Note")}</row>` +
+      `<row r="2">${textCell(0, 2, "Widget")}${textCell(1, 2, longCell)}</row>`;
+    render(<InsightsPage />);
+    pickFile(fileInput(), xlsxFile("big.xlsx", await buildXlsx(rowsXml)));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /converted.*too large|too large.*converted/i,
+    );
+    expect(fetchFn).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: /run analysis/i })).toBeNull();
+  });
+
   it("explains an .xlsx with no data rows", async () => {
     render(<InsightsPage />);
     pickFile(fileInput(), xlsxFile("empty.xlsx", await buildXlsx("")));

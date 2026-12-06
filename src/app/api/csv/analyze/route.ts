@@ -47,7 +47,10 @@ export async function POST(request: Request) {
     if (!parsed.success) throw new ApiError("INVALID_REQUEST", 400);
 
     const fileName = parsed.data.fileName?.trim() || "sales-data.csv";
-    if (!fileName.toLowerCase().endsWith(".csv")) {
+    const lowerName = fileName.toLowerCase();
+    // The body is always CSV text (the client converts .xlsx before
+    // sending), so the extension is only a label and never touches the FS.
+    if (!lowerName.endsWith(".csv") && !lowerName.endsWith(".xlsx")) {
       throw new ApiError("INVALID_REQUEST", 400);
     }
 

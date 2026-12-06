@@ -78,6 +78,18 @@ const SALES_ALIASES = [
 
 const PERIOD_ALIASES = ["month", "period", "date", "quarter", "week", "year"];
 
+const BEFORE_TAX_ALIASES = [
+  "profit before tax",
+  "net profit before tax",
+  "earnings before tax",
+  "operating profit before tax",
+  "pretax profit",
+  "pre tax profit",
+  "before tax",
+  "pretax",
+  "pre tax",
+];
+
 export type FinancialFigure = {
   key: FinancialKey;
   label: string;
@@ -90,6 +102,7 @@ export type FinancialFigure = {
   earliestLabel: string | null;
   latestLabel: string | null;
   count: number;
+  periodOrderUnparseable?: boolean;
 };
 
 export type FinancialRead = {
@@ -111,12 +124,15 @@ type AmountSeries = {
   latest: number;
   earliestLabel: string | null;
   latestLabel: string | null;
+  periodOrderUnparseable?: boolean;
 };
 
 function normalizeHeader(header: string): string {
   return header
     .toLowerCase()
-    .replace(/\([^)]*\)/g, " ")
+    // Keep parenthetical words: "Net Profit (before tax)" normalizes to
+    // "net profit before tax", so it can be excluded from net profit.
+    .replace(/[()]/g, " ")
     .replace(/[_/]+/g, " ")
     .replace(/[^a-z0-9 ]+/g, " ")
     .replace(/\b(zar|usd|rand)\b/g, " ")
@@ -128,15 +144,59 @@ function includesPhrase(header: string, alias: string): boolean {
   return ` ${header} `.includes(` ${alias} `);
 }
 
-function columnForAliases(headers: string[], aliases: string[]): number {
+function isPercentHeader(header: string): boolean {
+  return header.includes("%");
+}
+
+function isBeforeTaxOrTaxable(norm: string): boolean {
+  return (
+    norm.includes("before tax") ||
+    norm.includes("pre tax") ||
+    norm.includes("pretax") ||
+    norm.includes("taxable")
+  );
+}
+
+function isBeforeTaxConcept(norm: string): boolean {
+  return (
+    norm.includes("before tax") ||
+    norm.includes("pre tax") ||
+    norm.includes("pretax")
+  );
+}
+
+function isSalesExcluded(norm: string): boolean {
+  return (
+    norm.includes("deferred") ||
+    norm.includes("taxable") ||
+    includesPhrase(norm, "sales tax")
+  );
+}
+
+/** Exact normalized equality scores far above a substring phrase match. */
+function aliasScore(norm: string, alias: string): number | null {
+  if (norm === alias) return 1000 + alias.length;
+  if (includesPhrase(norm, alias)) return alias.length;
+  return null;
+}
+
+function columnForAliases(
+  headers: string[],
+  aliases: string[],
+  excludedCols: ReadonlySet<number> = new Set(),
+  excludeHeader?: (header: string, norm: string) => boolean,
+): number {
   let bestCol = -1;
-  let bestLen = -1;
+  let bestScore = -1;
   headers.forEach((header, col) => {
+    if (excludedCols.has(col)) return;
     const norm = normalizeHeader(header);
+    if (excludeHeader?.(header, norm)) return;
     for (const alias of aliases) {
-      if (!includesPhrase(norm, alias)) continue;
-      if (alias.length > bestLen) {
-        bestLen = alias.length;
+      const score = aliasScore(norm, alias);
+      if (score === null) continue;
+      if (score > bestScore) {
+        bestScore = score;
         bestCol = col;
       }
     }
@@ -145,17 +205,34 @@ function columnForAliases(headers: string[], aliases: string[]): number {
 }
 
 function mapFinancialColumns(headers: string[]): Map<FinancialKey, number> {
-  const candidates: { key: FinancialKey; col: number; len: number }[] = [];
+  const candidates: {
+    key: FinancialKey;
+    col: number;
+    len: number;
+    score: number;
+  }[] = [];
   headers.forEach((header, col) => {
+    // A "%" header is a ratio, never a money amount.
+    if (isPercentHeader(header)) return;
     const norm = normalizeHeader(header);
+    const beforeTaxOrTaxable = isBeforeTaxOrTaxable(norm);
     for (const field of FIELDS) {
+      if (
+        beforeTaxOrTaxable &&
+        (field.key === "tax" || field.key === "netProfit")
+      ) {
+        continue;
+      }
       for (const alias of field.aliases) {
-        if (!includesPhrase(norm, alias)) continue;
-        candidates.push({ key: field.key, col, len: alias.length });
+        const score = aliasScore(norm, alias);
+        if (score === null) continue;
+        candidates.push({ key: field.key, col, len: alias.length, score });
       }
     }
   });
-  candidates.sort((a, b) => b.len - a.len || a.col - b.col);
+  candidates.sort(
+    (a, b) => b.score - a.score || b.len - a.len || a.col - b.col,
+  );
   const assigned = new Map<FinancialKey, number>();
   const usedCols = new Set<number>();
   for (const candidate of candidates) {
@@ -166,21 +243,137 @@ function mapFinancialColumns(headers: string[]): Map<FinancialKey, number> {
   return assigned;
 }
 
+const MONTH_NUMBERS: Record<string, number> = {
+  january: 1,
+  jan: 1,
+  february: 2,
+  feb: 2,
+  march: 3,
+  mar: 3,
+  april: 4,
+  apr: 4,
+  may: 5,
+  june: 6,
+  jun: 6,
+  july: 7,
+  jul: 7,
+  august: 8,
+  aug: 8,
+  september: 9,
+  sept: 9,
+  sep: 9,
+  october: 10,
+  oct: 10,
+  november: 11,
+  nov: 11,
+  december: 12,
+  dec: 12,
+};
+
+/**
+ * Sortable calendar key for a period label, or null when the label cannot
+ * be placed in time. Handles YYYY-MM, YYYY-MM-DD, "Mon YYYY" (full or
+ * abbreviated month, any case), "Qn YYYY" / "Qn'YY", plain YYYY, and a
+ * bare month name. Quarters and month periods key to their first month.
+ */
+export function parsePeriodKey(label: string): number | null {
+  const text = label
+    .trim()
+    .toLowerCase()
+    .replace(/[,]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!text) return null;
+
+  const iso = /^(\d{4})-(\d{1,2})(?:-(\d{1,2}))?$/.exec(text);
+  if (iso) {
+    const year = Number(iso[1]);
+    const month = Number(iso[2]);
+    const day = iso[3] === undefined ? 1 : Number(iso[3]);
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+    return year * 10000 + month * 100 + day;
+  }
+
+  const compact = text.replace(/\s+/g, "");
+  const quarterFirst = /^q([1-4])'?(\d{4}|\d{2})$/.exec(compact);
+  const quarterSecond = /^(\d{4})q([1-4])$/.exec(compact);
+  const quarterMatch = quarterFirst
+    ? { quarter: Number(quarterFirst[1]), yearText: quarterFirst[2] }
+    : quarterSecond
+      ? { quarter: Number(quarterSecond[2]), yearText: quarterSecond[1] }
+      : null;
+  if (quarterMatch) {
+    const year =
+      quarterMatch.yearText.length === 2
+        ? 2000 + Number(quarterMatch.yearText)
+        : Number(quarterMatch.yearText);
+    const month = (quarterMatch.quarter - 1) * 3 + 1;
+    return year * 10000 + month * 100 + 1;
+  }
+
+  const monthFirst = /^([a-z]+) (\d{4})$/.exec(text);
+  if (monthFirst && MONTH_NUMBERS[monthFirst[1]] !== undefined) {
+    return (
+      Number(monthFirst[2]) * 10000 + MONTH_NUMBERS[monthFirst[1]] * 100 + 1
+    );
+  }
+  const yearFirst = /^(\d{4}) ([a-z]+)$/.exec(text);
+  if (yearFirst && MONTH_NUMBERS[yearFirst[2]] !== undefined) {
+    return (
+      Number(yearFirst[1]) * 10000 + MONTH_NUMBERS[yearFirst[2]] * 100 + 1
+    );
+  }
+  // Bare month ("Jan"): orderable within an implied single year.
+  if (MONTH_NUMBERS[text] !== undefined) {
+    return MONTH_NUMBERS[text] * 100 + 1;
+  }
+
+  if (/^\d{4}$/.test(text)) return Number(text) * 10000;
+  return null;
+}
+
 function seriesFor(
   rows: string[][],
   col: number,
   periodCol: number,
 ): AmountSeries | null {
-  const points: { value: number; label: string | null }[] = [];
-  for (const row of rows) {
+  const points: {
+    value: number;
+    label: string | null;
+    key: number | null;
+    index: number;
+  }[] = [];
+  rows.forEach((row, index) => {
     const value = parseCsvNumber(row[col] ?? "");
-    if (value === null) continue;
+    if (value === null) return;
     const rawLabel = periodCol >= 0 ? (row[periodCol] ?? "").trim() : "";
-    points.push({ value, label: rawLabel || null });
-  }
+    points.push({
+      value,
+      label: rawLabel || null,
+      key: rawLabel ? parsePeriodKey(rawLabel) : null,
+      index,
+    });
+  });
   if (points.length === 0) return null;
-  const earliest = points[0];
-  const latest = points[points.length - 1];
+
+  let ordered = points;
+  let periodOrderUnparseable = false;
+  if (periodCol >= 0 && points.length > 1) {
+    const parseable = points.filter((point) => point.key !== null).length;
+    if (parseable < 2) {
+      periodOrderUnparseable = true;
+    } else {
+      ordered = [...points].sort((a, b) => {
+        const keyA = a.key ?? Number.POSITIVE_INFINITY;
+        const keyB = b.key ?? Number.POSITIVE_INFINITY;
+        if (keyA !== keyB) return keyA - keyB;
+        return a.index - b.index;
+      });
+    }
+  }
+
+  const earliest = ordered[0];
+  const latest = ordered[ordered.length - 1];
   return {
     header: "",
     total: points.reduce((sum, point) => sum + point.value, 0),
@@ -189,6 +382,7 @@ function seriesFor(
     latest: latest.value,
     earliestLabel: earliest.label,
     latestLabel: latest.label,
+    periodOrderUnparseable,
   };
 }
 
@@ -206,8 +400,17 @@ function periodName(label: string | null, fallback: string): string {
 
 function direction(
   series: AmountSeries | null,
-): "up" | "down" | "flat" | "single" {
+): "up" | "down" | "flat" | "single" | "neutral" {
   if (!series || series.count < 2) return "single";
+  if (series.periodOrderUnparseable) return "neutral";
+  if (
+    series.earliestLabel &&
+    series.latestLabel &&
+    parsePeriodKey(series.earliestLabel) === null &&
+    parsePeriodKey(series.latestLabel) === null
+  ) {
+    return "neutral";
+  }
   const delta = series.latest - series.earliest;
   const band = Math.max(1, Math.abs(series.earliest) * 0.02);
   if (Math.abs(delta) <= band) return "flat";
@@ -244,6 +447,7 @@ function figureFrom(
       earliestLabel: null,
       latestLabel: null,
       count: 0,
+      periodOrderUnparseable: false,
     };
   }
   return {
@@ -258,6 +462,7 @@ function figureFrom(
     earliestLabel: series.earliestLabel,
     latestLabel: series.latestLabel,
     count: series.count,
+    periodOrderUnparseable: series.periodOrderUnparseable ?? false,
   };
 }
 
@@ -270,12 +475,27 @@ export function buildFinancialRead(csvText: string): FinancialRead {
 
   const mapped = mapFinancialColumns(table.headers);
   const used = new Set(mapped.values());
-  let periodCol = columnForAliases(table.headers, PERIOD_ALIASES);
-  if (periodCol >= 0 && used.has(periodCol)) periodCol = -1;
-  let salesCol = columnForAliases(table.headers, SALES_ALIASES);
-  if (salesCol >= 0 && (used.has(salesCol) || salesCol === periodCol)) {
-    salesCol = -1;
-  }
+  const periodCol = columnForAliases(table.headers, PERIOD_ALIASES, used);
+  const salesExcluded = new Set(used);
+  if (periodCol >= 0) salesExcluded.add(periodCol);
+  const salesCol = columnForAliases(
+    table.headers,
+    SALES_ALIASES,
+    salesExcluded,
+    (header, norm) => isPercentHeader(header) || isSalesExcluded(norm),
+  );
+  const beforeTaxExcluded = new Set(salesExcluded);
+  if (salesCol >= 0) beforeTaxExcluded.add(salesCol);
+  const beforeTaxCol = columnForAliases(
+    table.headers,
+    BEFORE_TAX_ALIASES,
+    beforeTaxExcluded,
+    (header, norm) => isPercentHeader(header) || !isBeforeTaxConcept(norm),
+  );
+  const beforeTax =
+    beforeTaxCol >= 0
+      ? seriesFor(table.rows, beforeTaxCol, periodCol)
+      : null;
 
   const figures = FIELDS.map((field) => {
     const col = mapped.get(field.key);
@@ -304,7 +524,7 @@ export function buildFinancialRead(csvText: string): FinancialRead {
         ? cost.total! + gross.total!
         : null;
   const margin =
-    estimatedSales && gross.present && estimatedSales !== 0
+    estimatedSales !== null && estimatedSales > 0 && gross.present
       ? gross.total! / estimatedSales
       : null;
 
@@ -330,6 +550,9 @@ export function buildFinancialRead(csvText: string): FinancialRead {
     estimatedSales,
     margin,
     salesIsEstimated: salesTotal === null && estimatedSales !== null,
+    beforeTaxTotal: beforeTax?.total ?? null,
+    beforeTaxHeader:
+      beforeTaxCol >= 0 ? table.headers[beforeTaxCol] : null,
   });
 
   return {
@@ -355,12 +578,22 @@ function buildHeadline(input: {
     return "This file is not a profit statement yet";
   }
   const parts: string[] = [];
-  if (input.margin !== null && input.margin < 0.35) {
+  const grossPositive =
+    input.gross.present &&
+    input.gross.total !== null &&
+    input.gross.total > 0;
+  if (grossPositive && input.margin !== null && input.margin < 0.35) {
     parts.push("gross margin is thin");
-  } else if (input.margin !== null && input.margin >= 0.5) {
+  } else if (grossPositive && input.margin !== null && input.margin >= 0.5) {
     parts.push("gross margin is healthy");
   }
   if (
+    input.gross.present &&
+    input.gross.total !== null &&
+    input.gross.total < 0
+  ) {
+    parts.push("gross profit is a loss");
+  } else if (
     input.opex.present &&
     input.gross.present &&
     input.opex.total! > input.gross.total!
@@ -384,6 +617,7 @@ function buildHeadline(input: {
           latest: input.net.latest!,
           earliestLabel: input.net.earliestLabel,
           latestLabel: input.net.latestLabel,
+          periodOrderUnparseable: input.net.periodOrderUnparseable,
         }
       : null,
   );
@@ -409,6 +643,8 @@ function buildSteps(input: {
   estimatedSales: number | null;
   margin: number | null;
   salesIsEstimated: boolean;
+  beforeTaxTotal?: number | null;
+  beforeTaxHeader?: string | null;
 }): string[] {
   const steps: string[] = [];
   const push = (step: string) => {
@@ -433,7 +669,9 @@ function buildSteps(input: {
   push(netStep(input.net));
   push(marginStep(input));
   push(opexStep(input.opex, input.gross));
-  push(taxStep(input.tax, input.net));
+  push(
+    taxStep(input.tax, input.net, input.beforeTaxTotal ?? null),
+  );
 
   if (
     input.salesTotal !== null &&
@@ -486,6 +724,7 @@ function netStep(net: FinancialFigure): string {
     latest: net.latest!,
     earliestLabel: net.earliestLabel,
     latestLabel: net.latestLabel,
+    periodOrderUnparseable: net.periodOrderUnparseable,
   });
   if (move === "single") {
     const loss =
@@ -497,6 +736,9 @@ function netStep(net: FinancialFigure): string {
   const from = periodName(net.earliestLabel, "the first row");
   const to = periodName(net.latestLabel, "the latest row");
   const delta = net.latest! - net.earliest!;
+  if (move === "neutral") {
+    return `Net profit changed from ${money(net.earliest!)} (${from}) to ${money(net.latest!)} (${to}). The period labels cannot be put in calendar order, so no direction is claimed. The periods total ${net.formatted}. Use labels such as Jan 2026 or 2026-01 next time so the order can be judged.`;
+  }
   if (move === "down") {
     const loss =
       net.latest! < 0
@@ -521,6 +763,21 @@ function marginStep(input: {
 }): string {
   const { cost, gross, estimatedSales, margin, salesIsEstimated, salesHeader } =
     input;
+  const costWordsForGross = cost.present
+    ? ` Cost of sales totals ${cost.formatted}.`
+    : "";
+  const salesWordsForGross =
+    estimatedSales !== null
+      ? salesIsEstimated
+        ? ` on estimated sales of ${money(estimatedSales)} (gross profit plus cost of sales)`
+        : ` on sales of ${money(estimatedSales)} from "${salesHeader}"`
+      : "";
+  if (gross.present && gross.total !== null && gross.total < 0) {
+    return `Gross profit is a gross loss of ${money(Math.abs(gross.total))} (${gross.formatted})${salesWordsForGross}. No margin percentage is shown while gross profit is negative.${costWordsForGross} Cost of sales already exceeds what the work brought in, so cut or reprice the work that loses money before adding overhead.`;
+  }
+  if (gross.present && gross.total === 0) {
+    return `Gross profit is zero${salesWordsForGross}.${costWordsForGross} The work brought in no more than it cost to deliver, so there is nothing left for operating expenses. Raise the price or cut what it costs to deliver before taking on more overhead.`;
+  }
   if (margin !== null && gross.present && estimatedSales !== null) {
     const salesWords = salesIsEstimated
       ? `estimated sales of ${money(estimatedSales)} (gross profit plus cost of sales)`
@@ -536,7 +793,7 @@ function marginStep(input: {
     }
     return `Gross profit is ${gross.formatted} on ${salesWords}, a ${percent(margin)} gross margin.${costWords} The margin is healthy. Keep it by refusing discounts that are not matched by a lower cost of sales.`;
   }
-  if (gross.present && !cost.present) {
+  if (gross.present && gross.total !== null && gross.total > 0 && !cost.present) {
     return `Gross profit totals ${gross.formatted}. Cost of sales is missing, so this read cannot say whether that profit is thin or comfortable. Add Cost of Sales (or COS) next to it.`;
   }
   if (cost.present && !gross.present) {
@@ -549,8 +806,14 @@ function opexStep(opex: FinancialFigure, gross: FinancialFigure): string {
   if (!opex.present) {
     return "Operating expenses are not in this file. Add Opex or Operating Expenses so you can see whether running the business costs more than the gross profit.";
   }
-  if (!gross.present || !gross.total) {
+  if (!gross.present || gross.total === null) {
     return `Operating expenses total ${opex.formatted}. Gross profit is not available beside them, so you cannot tell if that spend is too high. Compare this ${opex.formatted} with gross profit as soon as that column is in the file.`;
+  }
+  if (gross.total === 0) {
+    return `Operating expenses total ${opex.formatted}. Gross profit is zero, so there is no gross profit to absorb them. The business is losing the full operating spend after cost of sales. Cut the largest operating expense this month and fix the zero gross profit first.`;
+  }
+  if (gross.total < 0) {
+    return `Operating expenses total ${opex.formatted}. Gross profit is a gross loss of ${money(Math.abs(gross.total))} (${gross.formatted}), so the business loses money before operating expenses are counted. Fix the loss-making work first, then cut operating expenses.`;
   }
   const ratio = opex.total! / gross.total;
   if (opex.total! > gross.total) {
@@ -559,17 +822,27 @@ function opexStep(opex: FinancialFigure, gross: FinancialFigure): string {
   if (ratio > 0.6) {
     return `Operating expenses of ${opex.formatted} take ${percent(ratio)} of gross profit (${gross.formatted}). That is high. List every operating expense and pause anything that does not keep sales coming in.`;
   }
-  return `Operating expenses of ${opex.formatted} are ${percent(ratio)} of gross profit (${gross.formatted}). They are not swallowing the margin. Check them again next period so they do not creep up.`;
+  return `Operating expenses of ${opex.formatted} are ${percent(ratio)} of gross profit (${gross.formatted}). They are not swallowing the margin. Check them again next period so they do not creep higher.`;
 }
 
-function taxStep(tax: FinancialFigure, net: FinancialFigure): string {
+function taxStep(
+  tax: FinancialFigure,
+  net: FinancialFigure,
+  beforeTaxTotal?: number | null,
+): string {
   if (!tax.present) {
     return "There is no tax column. This read cannot say what you owe. Do not spend the full profit figure until the person who does the accounts has confirmed the tax.";
   }
-  if (net.present && net.total !== null && tax.total !== null) {
-    const beforeTax = net.total + tax.total;
-    if (beforeTax > 0) {
-      return `Tax totals ${tax.formatted}. Set that cash aside. On net profit of ${net.formatted}, tax is ${percent(tax.total / beforeTax)} of the ${money(beforeTax)} profit before tax. Confirm the amount with your accountant before you treat net profit as money you can spend.`;
+  if (tax.total !== null) {
+    const beforeTax =
+      beforeTaxTotal ??
+      (net.present && net.total !== null ? net.total + tax.total : null);
+    if (beforeTax !== null && beforeTax > 0) {
+      const onNet =
+        net.present && net.formatted !== null
+          ? `On net profit of ${net.formatted}, tax is ${percent(tax.total / beforeTax)} of the ${money(beforeTax)} profit before tax.`
+          : `Tax is ${percent(tax.total / beforeTax)} of the ${money(beforeTax)} profit before tax.`;
+      return `Tax totals ${tax.formatted}. Set that cash aside. ${onNet} Confirm the amount with your accountant before you treat net profit as money you can spend.`;
     }
   }
   return `Tax in this file totals ${tax.formatted}. Confirm it with your accountant, and do not spend cash you still have to pay over.`;
