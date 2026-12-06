@@ -93,4 +93,24 @@ describe("requireIdentity", () => {
       authUserId: "user_clerk_9",
     });
   });
+
+  it("logs the fallback by error name only, with no ids or PII", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      vi.mocked(auth).mockResolvedValue({ userId: "user_clerk_secret" } as never);
+      vi.mocked(findOmeraUserByAuthId).mockRejectedValue(
+        new Error("invalid input syntax for type uuid: user_clerk_secret"),
+      );
+      await requireIdentity();
+      expect(spy).toHaveBeenCalledTimes(1);
+      const joined = spy.mock.calls.map((c) => c.map(String).join(" ")).join(" ");
+      expect(joined).toContain("[auth] IDENTITY_DB_FALLBACK");
+      expect(joined).toContain("Error");
+      expect(joined).not.toContain("user_clerk_secret");
+      expect(joined).not.toContain("test@example.com");
+      expect(joined).not.toContain("Test User");
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });
