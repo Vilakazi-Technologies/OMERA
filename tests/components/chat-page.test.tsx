@@ -21,6 +21,7 @@ vi.mock("@/components/chat-model-select", () => ({
 }));
 
 import ChatPage from "@/app/(platform)/chat/page";
+import { MessageBubble } from "@/components/message-bubble";
 import { useApp } from "@/context/app-provider";
 import {
   persistCompletedAnswer,
@@ -251,5 +252,84 @@ describe("chat page stream lifecycle", () => {
       expect(screen.queryByRole("alert")).toBeNull();
     });
     expect(persistCalls).toBeGreaterThan(3);
+  });
+});
+
+describe("message bubble markdown-lite rendering", () => {
+  function assistant(content: string) {
+    return { id: "m-1", role: "assistant" as const, content, createdAt: 0 };
+  }
+
+  it("renders headings, lists, links, code and tables for assistant answers", () => {
+    const { container } = render(
+      <MessageBubble
+        message={assistant(
+          [
+            "## Plan",
+            "",
+            "See [the guide](https://example.com/guide) and run `npm test`.",
+            "",
+            "- first step",
+            "- second **step**",
+            "",
+            "1. one",
+            "2. two",
+            "",
+            "```ts",
+            "const answer = 42;",
+            "```",
+            "",
+            "| Item | Cost |",
+            "|---|---|",
+            "| Boots | R900 |",
+          ].join("\n"),
+        )}
+      />,
+    );
+    expect(screen.getByRole("heading", { name: "Plan" })).toBeVisible();
+    expect(screen.getAllByRole("listitem")).toHaveLength(4);
+    const link = screen.getByRole("link", { name: "the guide" });
+    expect(link).toHaveAttribute("href", "https://example.com/guide");
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    expect(container.querySelector("pre code")?.textContent).toBe(
+      "const answer = 42;",
+    );
+    expect(screen.getByRole("columnheader", { name: "Cost" })).toBeVisible();
+    expect(screen.getByRole("cell", { name: "R900" })).toBeVisible();
+    expect(screen.getByText("first step")).toBeVisible();
+  });
+
+  it("never turns unsafe links or raw HTML into markup", () => {
+    const { container } = render(
+      <MessageBubble
+        message={assistant("[x](javascript:alert(1)) <script>alert(2)</script>")}
+      />,
+    );
+    expect(container.querySelector("a")).toBeNull();
+    expect(container.querySelector("script")).toBeNull();
+    expect(container.textContent).toContain("[x](javascript:alert(1))");
+    expect(container.textContent).toContain("<script>alert(2)</script>");
+  });
+
+  it("keeps user messages as plain text", () => {
+    const { container } = render(
+      <MessageBubble
+        message={{
+          id: "m-2",
+          role: "user",
+          content: "**not bold**\n- not a list",
+          createdAt: 0,
+        }}
+      />,
+    );
+    expect(container.querySelector("strong")).toBeNull();
+    expect(container.querySelector("li")).toBeNull();
+    expect(container.textContent).toContain("**not bold**");
+  });
+
+  it("renders nothing for an empty assistant message", () => {
+    const { container } = render(<MessageBubble message={assistant("  ")} />);
+    expect(container.firstChild).toBeNull();
   });
 });
