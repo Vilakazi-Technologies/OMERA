@@ -63,6 +63,25 @@ describe("parseMarkdownLite inline runs", () => {
     }
   });
 
+  it("renders hrefs with backticks, backslashes or control chars as literal text", () => {
+    for (const input of [
+      "[t](https://x.co/`q`)",
+      "[t](https://x.co/a\\b)",
+      "[t](https://x.co/a\u0001b)",
+      "[t](https://x.co/a\u007fb)",
+    ]) {
+      const runs = paragraph(parseMarkdownLite(input)).runs;
+      expect(runs.every((r) => r.type === "text")).toBe(true);
+      expect(joined(runs)).toBe(input);
+    }
+    const safe = paragraph(parseMarkdownLite("[ok](https://example.com/a?b=1)")).runs;
+    expect(safe).toContainEqual({
+      type: "link",
+      text: "ok",
+      href: "https://example.com/a?b=1",
+    });
+  });
+
   it("treats raw HTML as plain text, never markup", () => {
     const blocks = parseMarkdownLite('<script>alert(1)</script> and <b>hi</b>');
     const runs = paragraph(blocks).runs;

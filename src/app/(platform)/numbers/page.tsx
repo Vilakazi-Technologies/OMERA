@@ -105,7 +105,7 @@ export default function NumbersPage() {
                 Choose CSV or Excel file
                 <input
                   type="file"
-                  className="hidden"
+                  className="sr-only"
                   accept={FILE_ACCEPT}
                   onChange={(event) => {
                     const file = event.target.files?.[0];

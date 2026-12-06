@@ -23,7 +23,7 @@ export type Block =
   | { type: "table"; head: Run[][]; rows: Run[][][] };
 
 const SAFE_LINK = /^https?:\/\//i;
-const UNSAFE_HREF_CHARS = /[\s"'<>]/;
+const UNSAFE_HREF_CHARS = /[\s"'<>`\\\x00-\x1f\x7f]/;
 const HEADING = /^(\#{1,6})\s+(.*)$/;
 const BULLET = /^\s*[-*]\s+(.*)$/;
 const ORDERED = /^\s*\d+[.)]\s+(.*)$/;

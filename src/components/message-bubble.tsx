@@ -1,6 +1,6 @@
 "use client";
 
-import { createElement, type ReactNode } from "react";
+import { createElement, memo, useMemo, type ReactNode } from "react";
 import { cn } from "@/lib/cn";
 import { parseMarkdownLite, type Block, type Run } from "@/lib/markdown-lite";
 import type { ChatMessage } from "@/lib/types";
@@ -123,9 +123,17 @@ function renderBlock(block: Block, index: number): ReactNode {
   }
 }
 
-export function MessageBubble({ message }: { message: ChatMessage }) {
+export const MessageBubble = memo(function MessageBubble({
+  message,
+}: {
+  message: ChatMessage;
+}) {
   const isUser = message.role === "user";
   const text = message.content.trim();
+  const blocks = useMemo(
+    () => (isUser ? [] : parseMarkdownLite(message.content)),
+    [isUser, message.content],
+  );
   if (!isUser && !text) return null;
 
   return (
@@ -146,10 +154,8 @@ export function MessageBubble({ message }: { message: ChatMessage }) {
             : "space-y-3 text-white/90",
         )}
       >
-        {isUser
-          ? message.content
-          : parseMarkdownLite(message.content).map(renderBlock)}
+        {isUser ? message.content : blocks.map(renderBlock)}
       </div>
     </article>
   );
-}
+});

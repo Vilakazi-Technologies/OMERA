@@ -178,6 +178,25 @@ describe("chat page stream lifecycle", () => {
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
+  it("announces_completion_in_a_live_region_on_natural_stream_end", async () => {
+    installFetchRouter(
+      async () => ({ ok: true, body: tokenStream(["All good"]) }) as Response,
+    );
+    render(<ChatPage />);
+    await sendDraft("Help me price my service.");
+    await waitFor(
+      () => {
+        expect(screen.getByText("Omera replied.")).toBeInTheDocument();
+      },
+      { timeout: 5000 },
+    );
+    const liveRegion = screen
+      .getByText("Omera replied.")
+      .closest("[aria-live]");
+    expect(liveRegion).not.toBeNull();
+    expect(liveRegion).toHaveAttribute("aria-live", "polite");
+  });
+
   it("a_failed_draft_banner_clears_when_switching_conversations", async () => {
     const convA = {
       id: "conv-a",

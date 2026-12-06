@@ -122,6 +122,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setConversations([]);
     setActiveId(null);
     setFormSession(null);
+    setSyncError(null);
     clearLocalCache();
   }, []);
 
@@ -243,6 +244,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     cacheOwnerRef.current = userId;
     const stored = readPersisted();
     const task = setTimeout(() => {
+      if (cacheOwnerRef.current !== userId) return;
       setConversations(stored.ownerId === userId ? stored.conversations : []);
     }, 0);
     if (stored.ownerId !== userId) clearLocalCache();

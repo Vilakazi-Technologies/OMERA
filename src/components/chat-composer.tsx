@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useRef, useState, type Ref } from "react";
 import { ArrowUp, Mic, Square } from "lucide-react";
 import { ChatModelSelect } from "@/components/chat-model-select";
 import { LanguageSelect } from "@/components/language-select";
@@ -16,6 +16,7 @@ type Props = {
   showLanguage?: boolean;
   chatModelId?: string;
   onChatModelChange?: (modelId: string) => void;
+  textareaRef?: Ref<HTMLTextAreaElement>;
 };
 
 export function ChatComposer({
@@ -25,6 +26,7 @@ export function ChatComposer({
   showLanguage = true,
   chatModelId,
   onChatModelChange,
+  textareaRef,
 }: Props) {
   const [text, setText] = useState("");
   const { languageId, setLanguageId, languageExplicit } = useApp();
@@ -141,6 +143,7 @@ export function ChatComposer({
       )}
       <div className="liquid-card rounded-2xl p-2">
         <textarea
+          ref={textareaRef}
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {

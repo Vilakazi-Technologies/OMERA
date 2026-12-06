@@ -111,6 +111,7 @@ function ChatPageContent() {
   const [streamingConvId, setStreamingConvId] = useState<string | null>(null);
   const [failedDraft, setFailedDraft] = useState<string | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [announcement, setAnnouncement] = useState("");
   const [saveError, setSaveError] = useState<string | null>(null);
   const pendingSavesRef = useRef<(() => Promise<unknown>)[]>([]);
   const lastStreamConvRef = useRef<string | null>(null);
@@ -145,6 +146,7 @@ function ChatPageContent() {
     }
   }
   const abortRef = useRef<AbortController | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const assistantIdRef = useRef<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   const createConversationPromiseRef = useRef<Promise<string> | null>(null);
@@ -240,7 +242,9 @@ function ChatPageContent() {
     setStreamingConvId(convId);
     setFailedDraft(null);
     setSendError(null);
+    setAnnouncement("");
 
+    let completed = false;
     let lastStatus = 0;
     let lastCode: string | undefined;
 
@@ -334,6 +338,7 @@ function ChatPageContent() {
               if (!controller.signal.aborted) setSaveError(SAVE_FAILED_MESSAGE);
             }
           }
+          completed = true;
           return true;
         } catch {
           if (controller.signal.aborted) return false;
@@ -367,6 +372,9 @@ function ChatPageContent() {
       }
       return false;
     } finally {
+      if (completed && !controller.signal.aborted) {
+        setAnnouncement("Omera replied.");
+      }
       if (abortRef.current === controller) {
         abortRef.current = null;
         setStreaming(false);
@@ -403,6 +411,9 @@ function ChatPageContent() {
     if (sendingRef.current || streaming) return;
     sendingRef.current = true;
     setSending(true);
+    setAnnouncement("");
+    let streamCompleted = false;
+    let sentConvId: string | undefined;
     try {
       let convId = conversation?.id;
       let baseMessages = messages;
@@ -445,7 +456,8 @@ function ChatPageContent() {
         }
       }
 
-      await streamAssistant(
+      sentConvId = convId;
+      streamCompleted = await streamAssistant(
         convId,
         nextMessages,
         crypto.randomUUID(),
@@ -455,6 +467,13 @@ function ChatPageContent() {
     } finally {
       sendingRef.current = false;
       setSending(false);
+      if (
+        streamCompleted &&
+        sentConvId &&
+        lastStreamConvRef.current === sentConvId
+      ) {
+        composerRef.current?.focus();
+      }
     }
   }
 
@@ -494,6 +513,9 @@ function ChatPageContent() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      <div aria-live="polite" className="sr-only">
+        {announcement}
+      </div>
       <PlatformPageHeader
         title="Omera"
         description="VILATECH · South Africa"
@@ -610,6 +632,7 @@ function ChatPageContent() {
           disabled={streaming}
           chatModelId={chatModelId}
           onChatModelChange={persistChatModel}
+          textareaRef={composerRef}
         />
       </div>
     </div>

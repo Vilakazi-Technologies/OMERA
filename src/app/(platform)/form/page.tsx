@@ -650,13 +650,14 @@ export default function FormFillPage() {
                 <input
                   ref={fileInputRef}
                   type="file"
-                  className="hidden"
+                  className="sr-only"
                   accept=".pdf,.doc,.docx,.xlsx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                   disabled={uploading}
                   aria-busy={uploading}
                   onChange={(e) => {
                     const f = e.target.files?.[0];
                     if (f) void uploadFile(f);
+                    e.target.value = "";
                   }}
                 />
               </label>

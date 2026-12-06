@@ -145,11 +145,12 @@ export default function InsightsPage() {
                 Choose CSV or Excel file
                 <input
                   type="file"
-                  className="hidden"
+                  className="sr-only"
                   accept={FILE_ACCEPT}
                   onChange={(e) => {
                     const f = e.target.files?.[0];
                     if (f) void onFilePicked(f);
+                    e.target.value = "";
                   }}
                 />
               </label>

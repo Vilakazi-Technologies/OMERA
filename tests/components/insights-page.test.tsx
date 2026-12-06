@@ -70,6 +70,18 @@ afterEach(() => {
 });
 
 describe("insights page", () => {
+  it("resets_the_file_input_after_picking_so_the_same_file_can_be_repicked", async () => {
+    render(<InsightsPage />);
+    const input = fileInput();
+    const csvFile = new File([""], "data.csv", { type: "text/csv" });
+    Object.defineProperty(csvFile, "text", {
+      value: async () => "Item,Qty\nWidget,2",
+    });
+    pickFile(input, csvFile);
+    expect(await screen.findByText("data.csv")).toBeVisible();
+    expect(input.value).toBe("");
+  });
+
   it("converts an uploaded .xlsx to CSV text for the analyze pipeline", async () => {
     const bodies: string[] = [];
     vi.stubGlobal(
