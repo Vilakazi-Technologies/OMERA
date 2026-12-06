@@ -7,6 +7,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import type { Conversation, FormSession } from "@/lib/types";
@@ -93,10 +94,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [formSession, setFormSession] = useState<FormSession | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
+  const chatCreateInFlightRef = useRef<Promise<string> | null>(null);
 
   const clearSyncError = useCallback(() => setSyncError(null), []);
 
   const clearPrivateState = useCallback(() => {
+    chatCreateInFlightRef.current = null;
     setConversations([]);
     setActiveId(null);
     setFormSession(null);
@@ -230,7 +233,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => clearTimeout(task);
   }, [sessionChecked, conversations, activeId]);
 
-  const createConversation = useCallback(
+  const createConversationFresh = useCallback(
     async (mode: "chat" | "form") => {
       // Supabase persistence never falls back to local conversations
       // silently: a database failure is recorded visibly and thrown.
@@ -270,6 +273,38 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return id;
     },
     [persistence, userId],
+  );
+
+  /**
+   * Guarded entry point for new conversations. For chat mode: reuse the
+   * newest chat when it is still empty (repeated sidebar "New chat"
+   * clicks must not pile up empty conversations), and share one
+   * in-flight creation across concurrent callers so a second click
+   * while the POST is pending cannot create a duplicate. Form-mode
+   * creations always go through fresh.
+   */
+  const createConversation = useCallback(
+    async (mode: "chat" | "form"): Promise<string> => {
+      if (mode !== "chat") return createConversationFresh(mode);
+      if (chatCreateInFlightRef.current) {
+        return chatCreateInFlightRef.current;
+      }
+      const newestChat = conversations.find((c) => c.mode === "chat");
+      if (newestChat && newestChat.messages.length === 0) {
+        setActiveId(newestChat.id);
+        return newestChat.id;
+      }
+      const promise = createConversationFresh(mode);
+      chatCreateInFlightRef.current = promise;
+      const clear = () => {
+        if (chatCreateInFlightRef.current === promise) {
+          chatCreateInFlightRef.current = null;
+        }
+      };
+      void promise.then(clear, clear);
+      return promise;
+    },
+    [conversations, createConversationFresh],
   );
 
   const updateConversation = useCallback(
