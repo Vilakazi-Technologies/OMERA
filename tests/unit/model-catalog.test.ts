@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 
 import {
+  EXTENSION_MODELS,
   buildModelCatalog,
   resolveChatModelForRequest,
 } from "@/lib/ai/model-catalog";
@@ -19,12 +20,25 @@ const XAVANI_ENV = {
 } as NodeJS.ProcessEnv;
 
 describe("resolveChatModelForRequest", () => {
-  it("uses_a_slug_that_exists_in_the_catalog_on_openrouter", () => {
-    // openai/gpt-4o is a catalog entry (buildModelCatalog models list), so
-    // the allowlist passes it through on the OpenRouter provider.
+  it("collapses_unavailable_extension_slugs_to_primary_on_openrouter", () => {
+    // Extension entries are catalogued but available:false (the UI hides
+    // them / shows "soon"), so they must collapse to the primary "omera"
+    // selection — never pass through to a not-launched premium slug.
+    // NOTE: no AVAILABLE non-primary extension slug exists today (every
+    // EXTENSION_MODELS entry is available:false and buildModelCatalog
+    // forces false), so there is no positive extension passthrough case to
+    // pin; the only available entry is the primary itself, whose
+    // passthrough is covered by the default-selection assertions below.
+    // Do not flip a slug to available:true just for a test (product call).
+    for (const ext of EXTENSION_MODELS) {
+      expect(resolveChatModelForRequest(ext.id, OPENROUTER_ENV)).toEqual({
+        provider: "openrouter",
+        modelId: "omera",
+      });
+    }
     expect(resolveChatModelForRequest("openai/gpt-4o", OPENROUTER_ENV)).toEqual({
       provider: "openrouter",
-      modelId: "openai/gpt-4o",
+      modelId: "omera",
     });
   });
 
@@ -76,8 +90,8 @@ describe("resolveChatModelForRequest", () => {
   });
 
   it("keeps_xavani_on_the_primary_model_for_catalog_extension_slugs", () => {
-    // Xavani serves only the Omera primary model, so even an allowlisted
-    // catalog slug resolves to "omera" there.
+    // Xavani serves only the Omera primary model, so an extension slug
+    // resolves to "omera" there regardless of availability.
     expect(resolveChatModelForRequest("openai/gpt-4o", XAVANI_ENV)).toEqual({
       provider: "xavani",
       modelId: "omera",
