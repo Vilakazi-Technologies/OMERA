@@ -329,6 +329,30 @@ it("asks for a trailing empty cell in a multi-space-separated table", () => {
   expect(labels.some((label) => label.includes("Gadget"))).toBe(false);
 });
 
+it("asks spaced colon labels on one line instead of swallowing them as a table header", () => {
+  // Regression: "Name:    Surname:    City:" is 3 plausible cells, so the
+  // table pass registered it as a header and consumed it — [] came back.
+  const fields = inferFieldsFromExtractedText("Name:    Surname:    City:");
+  expect(fields.map((field) => field.label)).toEqual(
+    expect.arrayContaining(["Name", "Surname", "City"]),
+  );
+});
+
+it("finds signature blanks on the line after a spaced colon-label line", () => {
+  // Regression: the colon-label line became a bogus header, so the
+  // signature line was consumed as a fully-filled data row — [] came back.
+  const fields = inferFieldsFromExtractedText(
+    [
+      "Name:    Surname:    City:",
+      "Signature: ______    Date: ______    Witness: ______",
+    ].join("\n"),
+  );
+  expect(fields.map((field) => field.label)).toEqual(
+    expect.arrayContaining(["Name", "Surname", "City", "Signature", "Date", "Witness"]),
+  );
+  expect(fields.find((field) => field.label === "Signature")?.kind).toBe("signature");
+});
+
 it("documents that a flat-PDF table extract loses empty cells (probe limitation)", async () => {
   // Probe (2026-12-06): pdf-lib cells at x=40/200/300/450 extract via unpdf as
   // "Item Qty Unit price Amount\nWidget\nGadget 3 R 10.00 R 30.00\nThing 2" —

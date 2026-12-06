@@ -177,17 +177,26 @@ function splitTableCells(rawLine: string): string[] | null {
   return null;
 }
 
-/** Column labels for a header row, or null when the row is not a plausible header. */
+/**
+ * Column labels for a header row, or null when the row is not a plausible header.
+ * A line whose cells are mostly colon-terminated ("Name:", "Surname:", …) is a
+ * labeled-blank line, not a header — consuming it would swallow the blanks the
+ * normal per-line heuristics are meant to ask about, so it falls through.
+ */
 function tableHeaderLabels(cells: string[]): string[] | null {
   if (cells.length < 3) return null;
   const labels: string[] = [];
   let plausibleCount = 0;
+  let nonEmptyCount = 0;
+  let colonTerminatedCount = 0;
   for (const cell of cells) {
     const trimmed = cell.replace(/\s+/g, " ").trim();
     if (!trimmed) {
       labels.push("");
       continue;
     }
+    nonEmptyCount += 1;
+    if (/:\s*$/.test(trimmed)) colonTerminatedCount += 1;
     if (VALUE_LIKE_CELL.test(trimmed)) return null;
     const human = humanQuestionLabel(trimmed);
     if (human && (isPlausibleFieldLabel(trimmed) || isPlausibleFieldLabel(human))) {
@@ -195,6 +204,7 @@ function tableHeaderLabels(cells: string[]): string[] | null {
     }
     labels.push(human ?? trimmed);
   }
+  if (nonEmptyCount > 0 && colonTerminatedCount * 2 >= nonEmptyCount) return null;
   return plausibleCount >= 2 ? labels : null;
 }
 
@@ -263,10 +273,10 @@ export function inferFieldsFromExtractedText(text: string): StoredFormField[] {
     const headerLabels = cells ? tableHeaderLabels(cells) : null;
     if (cells && headerLabels && !SKIP_LINE.test(collapseFillLeaders(lines[index]!.trim()))) {
       tableHeader = headerLabels;
-      // A header cell may itself carry a labeled blank ("Full name: ______");
-      // keep that question instead of swallowing the whole line.
+      // A header cell may itself carry a labeled blank ("Full name: ______")
+      // or a colon label; keep that question instead of swallowing the line.
       for (const cell of cells) {
-        if (!FILL_BLANK_RUN.test(cell)) continue;
+        if (!FILL_BLANK_RUN.test(cell) && !/:\s*$/.test(cell.trim())) continue;
         for (const item of labelsFromLine(collapseFillLeaders(cell.trim()))) {
           if (fields.length >= SCAN_CAP) break;
           pushField(fields, seen, item.label, item.kind, lines[index]!.trim());
