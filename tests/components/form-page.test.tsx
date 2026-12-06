@@ -107,6 +107,59 @@ async function answer(text: string) {
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
 }
 
+async function downloadWithExportMode(mode: string | null) {
+  let patches = 0;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: unknown) => {
+      const target = String(url);
+      if (target.endsWith("/api/forms/analyze")) {
+        return jsonResponse(analyzePayload(), 201);
+      }
+      if (target.endsWith("/export")) {
+        return new Response(new TextEncoder().encode("%PDF-1.7 filled"), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/pdf",
+            "Content-Disposition":
+              'attachment; filename="form-completed.pdf"',
+            ...(mode ? { "X-Form-Export-Mode": mode } : {}),
+          },
+        });
+      }
+      patches += 1;
+      return jsonResponse(
+        patches === 1
+          ? {
+              session: sessionPayload(1, { full_name: "Thendo" }).session,
+              revision: 2,
+            }
+          : {
+              session: sessionPayload(2, {
+                full_name: "Thendo",
+                city: "Thohoyandou",
+              }).session,
+              revision: 3,
+            },
+        200,
+      );
+    }),
+  );
+  URL.createObjectURL = vi.fn(() => "blob:mock-pdf") as unknown as typeof URL.createObjectURL;
+  URL.revokeObjectURL = vi.fn(() => undefined) as unknown as typeof URL.revokeObjectURL;
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(
+    () => undefined,
+  );
+  await upload();
+  await answer("Thendo");
+  await screen.findByText("Which city do you live in?");
+  await answer("Thohoyandou");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Download completed PDF" }),
+  );
+  await screen.findByText("Your completed PDF has downloaded.");
+}
+
 beforeEach(() => {
   resetAuthFixture();
   vi.mocked(useApp).mockImplementation(() => authAppValue() as never);
@@ -641,5 +694,24 @@ describe("form page review flow", () => {
     expect((await screen.findAllByText("CSD number")).length).toBeGreaterThan(0);
     expect(screen.queryByText("What is your full name?")).toBeNull();
     expect(localStorage.getItem("omera-form-ref")).toContain("s-2");
+  });
+
+  it("tells_the_user_when_the_download_is_an_answers_document", async () => {
+    await downloadWithExportMode("answers-pdf");
+    expect(screen.getByText(/completed answers document/i)).toBeVisible();
+    expect(
+      screen.queryByText("Saved as a completed PDF — not a text summary."),
+    ).toBeNull();
+  });
+
+  it("tells_the_user_when_answers_pages_were_added_to_the_original", async () => {
+    await downloadWithExportMode("appendix");
+    expect(screen.getByText(/original pages plus/i)).toBeVisible();
+  });
+
+  it("keeps_the_filled_in_copy_for_an_in_place_fill", async () => {
+    await downloadWithExportMode("acroform");
+    expect(screen.getByText(/Saved as a completed PDF/i)).toBeVisible();
+    expect(screen.queryByText(/completed answers document/i)).toBeNull();
   });
 });

@@ -550,6 +550,10 @@ export default function FormFillPage() {
         setExportNote(
           "Your completed PDF includes the original pages plus a “Completed answers” page at the end.",
         );
+      } else if (mode === "answers-pdf") {
+        setExportNote(
+          "This download is a completed answers document on its own — your original form could not be filled in place.",
+        );
       }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
