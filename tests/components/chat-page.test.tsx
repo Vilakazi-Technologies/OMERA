@@ -227,6 +227,21 @@ describe("chat page stream lifecycle", () => {
     expect(explicitBody.replyLanguageId).toBe("zul");
   });
 
+  it("a_quota_denial_shows_the_daily_limit_copy", async () => {
+    installFetchRouter(async () =>
+      jsonResponse({ error: "QUOTA_EXCEEDED" }, 429),
+    );
+    render(<ChatPage />);
+    await sendDraft("Help me price my service.");
+    expect(
+      await screen.findByText(
+        /today's chat limit.*resets at midnight UTC/i,
+        undefined,
+        { timeout: 5000 },
+      ),
+    ).toBeVisible();
+  });
+
   it("a_failed_save_is_visible_and_retryable", async () => {
     resetAuthFixture({ persistence: "supabase" });
     let persistCalls = 0;

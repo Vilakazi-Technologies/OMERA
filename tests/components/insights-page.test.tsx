@@ -116,6 +116,29 @@ describe("insights page", () => {
     });
   });
 
+  it("shows the daily spreadsheet limit copy when the quota is exhausted", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        ok: false,
+        json: async () => ({ error: "QUOTA_EXCEEDED" }),
+      })),
+    );
+    render(<InsightsPage />);
+    const csvFile = new File(["Item,Qty\nWidget,2\n"], "sales.csv", {
+      type: "text/csv",
+    });
+    Object.defineProperty(csvFile, "text", {
+      value: async () => "Item,Qty\nWidget,2\n",
+    });
+    pickFile(fileInput(), csvFile);
+    expect(await screen.findByText("sales.csv")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /run analysis/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /today's spreadsheet analysis limit.*resets at midnight UTC/i,
+    );
+  });
+
   it("explains an .xlsx with no data rows", async () => {
     render(<InsightsPage />);
     pickFile(fileInput(), xlsxFile("empty.xlsx", await buildXlsx("")));

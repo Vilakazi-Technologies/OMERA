@@ -7,6 +7,7 @@ const { mockCreateConfiguredChatStream } = vi.hoisted(() => ({
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/auth/require-identity", () => ({
   requireIdentity: vi.fn(),
+  isClerkUserId: (userId: string) => userId.startsWith("user_"),
 }));
 vi.mock("@/lib/auth/request-origin", () => ({
   requireRequestOrigin: vi.fn(),
@@ -19,6 +20,12 @@ vi.mock("@/lib/limits/consume-quota", () => ({
 }));
 vi.mock("@/lib/supabase/admin", () => ({
   getSupabaseAdmin: vi.fn(),
+  isSupabaseConfigured: () =>
+    Boolean(
+      process.env.SUPABASE_URL?.trim() &&
+        (process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
+          process.env.SUPABASE_SECRET_KEY?.trim()),
+    ),
 }));
 vi.mock("@/lib/ai/xavani-client", () => ({
   getXavaniConfig: vi.fn(),
@@ -29,9 +36,14 @@ vi.mock("@/lib/ai/xavani-client", () => ({
 }));
 vi.mock("@/lib/ai/chat-runtime", () => ({
   createConfiguredChatStream: mockCreateConfiguredChatStream,
+  resolveChatProvider: vi.fn(() =>
+    process.env.XAVANI_API_KEY ? "xavani" : null,
+  ),
+  researchHandledByXavani: vi.fn(() => false),
 }));
 vi.mock("@/lib/search/web-research", () => ({
   buildWebResearchSystemContextBounded: vi.fn(),
+  questionNeedsCurrentFacts: vi.fn(() => false),
 }));
 import { requireIdentity } from "@/lib/auth/require-identity";
 import { requireRequestOrigin } from "@/lib/auth/request-origin";
@@ -130,6 +142,29 @@ describe("chat route", () => {
     );
     expect(response.status).toBe(413);
     expect(await response.json()).toEqual({ error: "REQUEST_TOO_LARGE" });
+  });
+
+  it("cloud_chat_consumes_the_chat_feature_quota", async () => {
+    const env = process.env as Record<string, string | undefined>;
+    env["SUPABASE_URL"] = "https://supabase.example";
+    env["SUPABASE_SERVICE_ROLE_KEY"] = "test-service-key";
+    vi.mocked(requireIdentity).mockResolvedValue({
+      userId: "omera-user-1",
+      authUserId: "user_test_clerk",
+    });
+    try {
+      const response = await POST(post(validBody()));
+      expect(response.status).toBe(200);
+      expect(vi.mocked(consumeQuota)).toHaveBeenCalledWith(
+        expect.anything(),
+        "omera-user-1",
+        150,
+        "chat",
+      );
+    } finally {
+      delete env["SUPABASE_URL"];
+      delete env["SUPABASE_SERVICE_ROLE_KEY"];
+    }
   });
 
   it("missing_configuration_returns_503", async () => {

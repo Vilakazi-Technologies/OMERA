@@ -86,7 +86,7 @@ export default function InsightsPage() {
       const data = (await res.json()) as CsvAnalyzeResponse & { error?: string };
       if (!res.ok) {
         if (data.error === "QUOTA_EXCEEDED") {
-          setError("You have reached the analysis limit for now. Try again later.");
+          setError("You've reached today's spreadsheet analysis limit. It resets at midnight UTC.");
         } else if (data.error === "SERVICE_UNAVAILABLE") {
           setError("Omera could not reach the AI service. Try again in a moment.");
         } else {

@@ -56,6 +56,7 @@ export async function POST(request: Request) {
         getSupabaseAdmin(),
         identity.userId,
         CSV_ANALYZE_QUOTA,
+        "csv",
       );
       if (!quota.allowed) throw new ApiError(quota.code, 429);
     }

@@ -65,7 +65,7 @@ function chatFailureMessage(status: number, code?: string): string {
     return "This session could not reach the chat API. Try refreshing the page.";
   }
   if (code === "QUOTA_EXCEEDED" || status === 429) {
-    return "You've hit the chat limit for now. Please try again in a minute.";
+    return "You've reached today's chat limit. It resets at midnight UTC.";
   }
   return "Omera couldn't finish that reply. Tap Retry — your question is still here.";
 }

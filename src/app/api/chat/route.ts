@@ -65,6 +65,7 @@ export async function POST(request: Request) {
         getSupabaseAdmin(),
         identity.userId,
         chatQuotaLimit(),
+        "chat",
       );
       if (!quota.allowed) throw new ApiError(quota.code, 429);
     }
