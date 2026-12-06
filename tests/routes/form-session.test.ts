@@ -112,6 +112,7 @@ it("an_incremental_save_without_required_values_succeeds", async () => {
     SESSION_ID,
     "omera-user-1",
     expect.objectContaining({ revision: 4 }),
+    { expectedRevision: 3 },
   );
 });
 
@@ -152,7 +153,52 @@ it("a_patch_on_a_completed_session_reopens_review", async () => {
     SESSION_ID,
     "omera-user-1",
     expect.objectContaining({ revision: 4, status: "review" }),
+    { expectedRevision: 3 },
   );
+});
+
+it("two_sequential_patches_with_the_same_revision_second_conflicts", async () => {
+  let current = stored();
+  vi.mocked(getFormSession).mockImplementation(async () => current);
+  vi.mocked(applyAnswerPatch).mockImplementation(
+    async (_id, _user, patch, opts) => {
+      // Simulate the CAS the db layer now enforces atomically.
+      if (
+        opts &&
+        typeof opts === "object" &&
+        "expectedRevision" in opts &&
+        opts.expectedRevision !== current.revision
+      ) {
+        throw Object.assign(new Error("REVISION_CONFLICT"), {
+          code: "REVISION_CONFLICT",
+          status: 409,
+        });
+      }
+      current = {
+        ...current,
+        fields: patch.fields,
+        revision: patch.revision,
+      };
+      return current as never;
+    },
+  );
+  const first = await PATCH(
+    patchRequest({ answers: { full_name: "Thendo" }, revision: 3 }),
+    { params: Promise.resolve({ id: SESSION_ID }) },
+  );
+  expect(first.status).toBe(200);
+  expect(vi.mocked(applyAnswerPatch)).toHaveBeenCalledWith(
+    SESSION_ID,
+    "omera-user-1",
+    expect.objectContaining({ revision: 4 }),
+    { expectedRevision: 3 },
+  );
+  const second = await PATCH(
+    patchRequest({ answers: { full_name: "Second" }, revision: 3 }),
+    { params: Promise.resolve({ id: SESSION_ID }) },
+  );
+  expect(second.status).toBe(409);
+  expect(await second.json()).toStrictEqual({ error: "REVISION_CONFLICT" });
 });
 
 it("another_users_session_returns_404", async () => {

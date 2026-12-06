@@ -314,7 +314,16 @@ export async function GET(_req: Request, { params }: Params) {
     }
 
     try {
-      await updateFormSession(id, identity.userId, { status: "completed" });
+      // CAS on the revision read at export start: a PATCH that landed
+      // mid-export (reopening the session) must not be overwritten back
+      // to completed. A conflict is logged (name only) and the file is
+      // still returned below.
+      await updateFormSession(
+        id,
+        identity.userId,
+        { status: "completed" },
+        { expectedRevision: session.revision },
+      );
     } catch (error) {
       console.error(
         "[forms/export] COMPLETED_STATUS_UPDATE_FAILED",

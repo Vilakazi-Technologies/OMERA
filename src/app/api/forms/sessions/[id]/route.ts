@@ -118,14 +118,21 @@ export async function PATCH(req: Request, { params }: Params) {
       typeof currentIndex === "number"
         ? Math.max(0, Math.min(session.fields.length, Math.floor(currentIndex)))
         : session.currentIndex;
-    const updated = await applyAnswerPatch(id, identity.userId, {
-      fields: merged as StoredFormField[],
-      currentIndex: nextIndex,
-      revision: session.revision + 1,
-      // Newer answers invalidate a previously completed PDF: reopen the
-      // session so export must run again instead of serving stale output.
-      ...(session.status === "completed" ? { status: "review" as const } : {}),
-    });
+    const updated = await applyAnswerPatch(
+      id,
+      identity.userId,
+      {
+        fields: merged as StoredFormField[],
+        currentIndex: nextIndex,
+        revision: session.revision + 1,
+        // Newer answers invalidate a previously completed PDF: reopen the
+        // session so export must run again instead of serving stale output.
+        ...(session.status === "completed"
+          ? { status: "review" as const }
+          : {}),
+      },
+      { expectedRevision: revision },
+    );
     return NextResponse.json({
       session: toClientSession(updated),
       revision: updated.revision,

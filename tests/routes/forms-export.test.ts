@@ -184,6 +184,7 @@ it("a_completed_session_returns_a_pdf", async () => {
     SESSION_ID,
     "omera-user-1",
     { status: "completed" },
+    { expectedRevision: 4 },
   );
 });
 
@@ -410,6 +411,41 @@ it("a_failed_completed_status_write_still_returns_the_download", async () => {
   expect(response.status).toBe(200);
   const bytes = new Uint8Array(await response.arrayBuffer());
   expect(new TextDecoder().decode(bytes.slice(0, 5))).toBe("%PDF-");
+});
+
+it("a_completed_write_revision_conflict_still_returns_the_download", async () => {
+  const source = await fixturePdf();
+  const session = sessionFor(source, {
+    full_name: "Thendo",
+    method: "Email",
+  });
+  vi.mocked(getFormSession).mockResolvedValueOnce(session);
+  vi.mocked(getSupabaseAdmin).mockReturnValueOnce(downloadFor(source));
+  const conflict = new Error("REVISION_CONFLICT");
+  conflict.name = "RevisionConflictError";
+  Object.assign(conflict, { code: "REVISION_CONFLICT", status: 409 });
+  vi.mocked(updateFormSession).mockRejectedValueOnce(conflict);
+  const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const response = await GET(getRequest(), params);
+    expect(response.status).toBe(200);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    expect(new TextDecoder().decode(bytes.slice(0, 5))).toBe("%PDF-");
+    // The CAS predicate is what was passed for the completed write.
+    expect(vi.mocked(updateFormSession)).toHaveBeenCalledWith(
+      SESSION_ID,
+      "omera-user-1",
+      { status: "completed" },
+      { expectedRevision: session.revision },
+    );
+    // Name-only logging on the conflict (no message / payload leakage).
+    expect(errorSpy).toHaveBeenCalledWith(
+      "[forms/export] COMPLETED_STATUS_UPDATE_FAILED",
+      "RevisionConflictError",
+    );
+  } finally {
+    errorSpy.mockRestore();
+  }
 });
 
 it("an_untouched_prefilled_text_widget_keeps_its_issuer_value", async () => {
