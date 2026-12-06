@@ -66,7 +66,14 @@ export default function InsightsPage() {
         return;
       }
     }
-    if (new TextEncoder().encode(csv).byteLength > CSV_BODY_LIMIT_BYTES) {
+    // The route limit applies to the whole JSON body, so measure the
+    // serialized request body, not just the raw CSV text.
+    const serialized = JSON.stringify({
+      fileName: file.name,
+      csv,
+      goal: selectedGoal,
+    });
+    if (new TextEncoder().encode(serialized).byteLength > CSV_BODY_LIMIT_BYTES) {
       setError(
         "That converted spreadsheet is too large to analyse here. Reduce the number of rows or columns, then upload it again.",
       );
@@ -82,14 +89,21 @@ export default function InsightsPage() {
     setUploading(true);
     setError(null);
     try {
+      const body = JSON.stringify({
+        fileName: pendingFileName,
+        csv: pendingCsv,
+        goal: selectedGoal,
+      });
+      if (new TextEncoder().encode(body).byteLength > CSV_BODY_LIMIT_BYTES) {
+        setError(
+          "That converted spreadsheet is too large to analyse here. Reduce the number of rows or columns, then upload it again.",
+        );
+        return;
+      }
       const res = await fetch("/api/csv/analyze", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          fileName: pendingFileName,
-          csv: pendingCsv,
-          goal: selectedGoal,
-        }),
+        body,
       });
       const data = (await res.json()) as CsvAnalyzeResponse & { error?: string };
       if (!res.ok) {

@@ -141,3 +141,56 @@ it("the_probe_reads_the_application_conversations_table", async () => {
   expect(response.status).toBe(200);
   expect(probedTables).toEqual(["omera_conversations"]);
 });
+
+it("the_probe_uses_a_real_get_not_a_head_count", async () => {
+  process.env.XAVANI_API_KEY = "xavani-test-key";
+  process.env.XAVANI_BASE_URL = "https://xavani.example/";
+  const selectArgs: unknown[][] = [];
+  vi.mocked(isSupabaseConfigured).mockReturnValue(true);
+  vi.mocked(getSupabaseAdmin).mockReturnValue({
+    from: () => ({
+      select: (...args: unknown[]) => {
+        selectArgs.push(args);
+        return { limit: async () => ({ error: null }) };
+      },
+    }),
+  } as unknown as ReturnType<typeof getSupabaseAdmin>);
+  const response = await GET();
+  expect(response.status).toBe(200);
+  expect(selectArgs).toEqual([["id"]]);
+});
+
+it("a_missing_table_degrades_instead_of_reporting_ok", async () => {
+  process.env.XAVANI_API_KEY = "xavani-test-key";
+  process.env.XAVANI_BASE_URL = "https://xavani.example/";
+  vi.mocked(isSupabaseConfigured).mockReturnValue(true);
+  vi.mocked(getSupabaseAdmin).mockReturnValue({
+    from: () => ({
+      select: () => ({
+        limit: async () => ({
+          error: {
+            code: "PGRST205",
+            message:
+              "Could not find the table 'public.omera_conversations' in the schema cache",
+          },
+        }),
+      }),
+    }),
+  } as unknown as ReturnType<typeof getSupabaseAdmin>);
+  const response = await GET();
+  const body = (await response.json()) as {
+    status: string;
+    database: { reachable: boolean | null };
+  };
+  expect(body.database.reachable).toBe(false);
+  expect(body.status).toBe("degraded");
+});
+
+it("csv_insights_advertises_xlsx_alongside_csv", async () => {
+  vi.mocked(isSupabaseConfigured).mockReturnValue(false);
+  const response = await GET();
+  const body = (await response.json()) as {
+    csvInsights: { formats: string[] };
+  };
+  expect(body.csvInsights.formats).toEqual(["csv", "xlsx"]);
+});

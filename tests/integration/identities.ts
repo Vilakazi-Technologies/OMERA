@@ -41,6 +41,7 @@ export async function createTestIdentity(
 export async function deleteTestIdentity(
   identity: TestIdentity,
 ): Promise<void> {
+  assertIsolatedTarget();
   const admin = getSupabaseAdmin();
   await admin
     .from("omera_form_sessions")

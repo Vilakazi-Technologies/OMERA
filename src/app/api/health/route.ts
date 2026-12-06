@@ -21,9 +21,11 @@ export async function GET() {
   if (dbConfigured) {
     dbReachable = await databaseReachable(async () => {
       const admin = getSupabaseAdmin();
+      // Real GET, not a HEAD count probe: HEAD returns 204/no-error even
+      // when the table is missing from the schema cache (PGRST205 on GET).
       const { error } = await admin
         .from("omera_conversations")
-        .select("id", { count: "exact", head: true })
+        .select("id")
         .limit(1);
       if (error) throw error;
     }, DB_TIMEOUT_MS);
@@ -56,7 +58,7 @@ export async function GET() {
     },
     csvInsights: {
       available: catalog.provider !== "unconfigured",
-      formats: ["csv"],
+      formats: ["csv", "xlsx"],
     },
     database,
   });

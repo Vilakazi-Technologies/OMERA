@@ -144,15 +144,28 @@ function report(name, verdict, detail) {
 async function checkHealth(options) {
   const name = "health";
   try {
-    const outcome = await request(
-      `${options.target}/api/health`,
-      { headers: { Accept: "application/json" } },
-      options.timeoutMs,
-    );
-    if (outcome.http !== 200) {
-      return report(name, "FAIL", `HTTP ${outcome.http}`);
+    const response = await fetch(`${options.target}/api/health`, {
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(options.timeoutMs),
+      redirect: "error",
+    });
+    let statusWord = "missing";
+    try {
+      const body = await response.json();
+      if (body && typeof body.status === "string" && body.status) {
+        statusWord = body.status;
+      }
+    } catch {
+      statusWord = "missing";
     }
-    return report(name, "PASS", `HTTP 200 error=${outcome.error ?? "none"}`);
+    if (response.status !== 200 || statusWord !== "ok") {
+      return report(
+        name,
+        "FAIL",
+        `HTTP ${response.status} status=${statusWord}`,
+      );
+    }
+    return report(name, "PASS", "HTTP 200 status=ok");
   } catch (error) {
     const reason = error instanceof Error ? error.name : "UNKNOWN";
     return report(name, "FAIL", `unreachable (${reason})`);

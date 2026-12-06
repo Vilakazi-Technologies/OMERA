@@ -171,6 +171,27 @@ describe("insights page", () => {
     expect(screen.queryByRole("button", { name: /run analysis/i })).toBeNull();
   });
 
+  it("guards on the serialized JSON body length, not the raw CSV length", async () => {
+    const fetchFn = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({}),
+    }));
+    vi.stubGlobal("fetch", fetchFn);
+    // Raw CSV is just under 512_000 bytes, but the JSON request body
+    // (fileName + csv + goal envelope) pushes it over the route limit.
+    const longCell = "x".repeat(511_970);
+    const rowsXml =
+      `<row r="1">${textCell(0, 1, "Item")}${textCell(1, 1, "Note")}</row>` +
+      `<row r="2">${textCell(0, 2, "Widget")}${textCell(1, 2, longCell)}</row>`;
+    render(<InsightsPage />);
+    pickFile(fileInput(), xlsxFile("big.xlsx", await buildXlsx(rowsXml)));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /converted.*too large|too large.*converted/i,
+    );
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
   it("explains an .xlsx with no data rows", async () => {
     render(<InsightsPage />);
     pickFile(fileInput(), xlsxFile("empty.xlsx", await buildXlsx("")));
