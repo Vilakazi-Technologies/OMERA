@@ -5,7 +5,8 @@
 alter table public.omera_request_counts
   add column if not exists feature text not null default 'chat';
 
-drop constraint if exists omera_request_counts_pkey;
+alter table public.omera_request_counts
+  drop constraint if exists omera_request_counts_pkey;
 alter table public.omera_request_counts
   add primary key (user_id, feature);
 
