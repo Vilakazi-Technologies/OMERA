@@ -6,6 +6,7 @@ import {
   countFieldCharacters,
   fillPdfFields,
   inspectPdfFields,
+  isPdfMaxLengthError,
 } from "@/lib/forms/pdf-fields";
 
 async function fixture() {
@@ -441,6 +442,65 @@ it("counts astral characters as one against maxLength in fill", async () => {
       await fontFixture,
     ),
   ).rejects.toThrow("VALUE_TOO_LONG");
+});
+
+it("classifies a real pdf-lib max-length throw by message, not name", async () => {
+  // pdf-lib's transpiled ExceededMaxLengthError never sets this.name:
+  // a genuine setText throw has name/constructor "Error" and
+  // instanceof ExceededMaxLengthError === false (verified against the
+  // installed package). The message is the only reliable signal.
+  const pdf = await PDFDocument.create();
+  const page = pdf.addPage([400, 400]);
+  const field = pdf.getForm().createTextField("name");
+  field.setMaxLength(2);
+  field.addToPage(page, { x: 40, y: 300, width: 200, height: 20 });
+  let caught: unknown;
+  try {
+    field.setText("abc");
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(Error);
+  const err = caught as Error;
+  expect(err.name).toBe("Error");
+  expect(err.constructor.name).toBe("Error");
+  expect(err.message).toBe(
+    "Attempted to set text with length=3 for TextField with maxLength=2 and name=name",
+  );
+  expect(isPdfMaxLengthError(err)).toBe(true);
+});
+
+it("classifies fabricated max-length shapes and passes others through", () => {
+  // Real pdf-lib shape (name="Error", exact message prefix).
+  expect(
+    isPdfMaxLengthError(
+      new Error(
+        "Attempted to set text with length=4 for TextField with maxLength=2 and name=name",
+      ),
+    ),
+  ).toBe(true);
+  // Builds that do name the subclass still classify.
+  const named = new Error("anything");
+  named.name = "ExceededMaxLengthError";
+  expect(isPdfMaxLengthError(named)).toBe(true);
+  // Genuine non-max-length shapes pass through unchanged: the radio
+  // select TypeError, pdf-lib's *other* length error (thrown by
+  // setMaxLength, never by writing a value), generic errors, non-errors.
+  expect(
+    isPdfMaxLengthError(
+      new TypeError("`option` must be one of 'Email', but was actually 'nope'"),
+    ),
+  ).toBe(false);
+  expect(
+    isPdfMaxLengthError(
+      new Error(
+        "Attempted to set maxLength=1, which is less than 5, the length of this field's current value (name=name)",
+      ),
+    ),
+  ).toBe(false);
+  expect(isPdfMaxLengthError(new Error("boom"))).toBe(false);
+  expect(isPdfMaxLengthError("VALUE_TOO_LONG")).toBe(false);
+  expect(isPdfMaxLengthError(null)).toBe(false);
 });
 
 it("preserves maxLength precedence before glyph rejection", async () => {

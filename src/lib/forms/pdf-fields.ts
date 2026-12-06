@@ -14,11 +14,26 @@ export function countFieldCharacters(value: string): number {
   return [...value].length;
 }
 
+/**
+ * pdf-lib's transpiled ExceededMaxLengthError never sets `this.name`
+ * (and `instanceof` is false for the same reason): a genuine throw
+ * from PDFTextField.setText has name/constructor "Error" and the exact
+ * message "Attempted to set text with length=<n> for TextField with
+ * maxLength=<n> and name=<field>". Classify by that message prefix,
+ * keeping the name check for builds that do set it. Other pdf-lib
+ * errors (e.g. radio select's TypeError) pass through unchanged.
+ */
+export function isPdfMaxLengthError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if (error.name === "ExceededMaxLengthError") return true;
+  return error.message.startsWith("Attempted to set text with length=");
+}
+
 function setFieldValue<T>(run: () => T): T {
   try {
     return run();
   } catch (error) {
-    if (error instanceof Error && error.name === "ExceededMaxLengthError") {
+    if (isPdfMaxLengthError(error)) {
       throw new Error("VALUE_TOO_LONG");
     }
     throw error;
