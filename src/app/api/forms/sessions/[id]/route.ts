@@ -21,6 +21,11 @@ import {
   type StoredFormField,
 } from "@/lib/db/form-sessions";
 import { FORMS_BUCKET } from "@/lib/forms/storage";
+import {
+  isCompanyRegistrationLabel,
+  pairRegistrationIdentity,
+  RECORDED_LEGAL_NAME,
+} from "@/lib/forms/registration-identity";
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -133,6 +138,21 @@ export async function PATCH(req: Request, { params }: Params) {
       );
     }
 
+    // Registration pairing was formerly client-side (questions.ts);
+    // it is applied here so the recorded legal name never ships in the
+    // client bundle. Semantics match the old client transform exactly:
+    // a registration-label answer that already contains a CIPC-shaped
+    // number is stored as "number, legal name".
+    for (const field of session.fields) {
+      const value = answers[field.id];
+      if (
+        typeof value === "string" &&
+        isCompanyRegistrationLabel(field.label)
+      ) {
+        const paired = pairRegistrationIdentity(value, RECORDED_LEGAL_NAME);
+        if (paired !== null) answers[field.id] = paired;
+      }
+    }
     const merged: PatchedStoredField[] = session.fields.map((field) =>
       Object.prototype.hasOwnProperty.call(answers, field.id)
         ? { ...field, value: answers[field.id] as string | boolean }

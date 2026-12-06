@@ -37,25 +37,3 @@ export async function createOmeraUserForAuthId(
   return winner;
 }
 
-/**
- * Legacy bootstrap path, neutered for one release. It never selects a user
- * by email: every call inserts a fresh row with `email: null`. Closed by the
- * verified OTP routes; do not use for identity mapping.
- */
-export async function upsertOmeraUser(
-  displayName: string,
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  _email?: string | null,
-): Promise<string> {
-  const supabase = getSupabaseAdmin();
-  const { data, error } = await supabase
-    .from("omera_users")
-    .insert({
-      email: null,
-      display_name: displayName,
-    })
-    .select("id")
-    .single();
-  if (error) throw error;
-  return data.id as string;
-}

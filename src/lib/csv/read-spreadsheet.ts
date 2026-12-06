@@ -222,6 +222,27 @@ async function readEntryText(
   return text;
 }
 
+/**
+ * Declared uncompressed size of one zip entry, from JSZip metadata read
+ * before the entry is materialized. Returns null when the entry is
+ * missing or the metadata is unavailable (callers fail closed), and
+ * rejects when the bytes are not a readable zip.
+ */
+export async function zipEntryUncompressedSize(
+  bytes: Uint8Array,
+  entryName: string,
+): Promise<number | null> {
+  const zip = await JSZip.loadAsync(bytes);
+  const entry = zip.file(entryName);
+  if (!entry) return null;
+  const knownSize = (
+    entry as unknown as { _data?: { uncompressedSize?: unknown } }
+  )._data?.uncompressedSize;
+  return typeof knownSize === "number" && Number.isFinite(knownSize)
+    ? knownSize
+    : null;
+}
+
 async function firstSheetPath(
   zip: JSZip,
   budget: DecompressionBudget,

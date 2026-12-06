@@ -2,7 +2,11 @@ import { readFile } from "node:fs/promises";
 import fontkit from "@pdf-lib/fontkit";
 import { PDFDocument } from "pdf-lib";
 import { expect, it } from "vitest";
-import { fillPdfFields, inspectPdfFields } from "@/lib/forms/pdf-fields";
+import {
+  countFieldCharacters,
+  fillPdfFields,
+  inspectPdfFields,
+} from "@/lib/forms/pdf-fields";
 
 async function fixture() {
   const pdf = await PDFDocument.create();
@@ -410,6 +414,33 @@ it.each(["dropdown", "radio"] as const)("validates exact %s options before missi
 it.each(["\r", "\n", "\t", "Ṱhendo\r\nMuḓau\t00123"])("preserves stored layout controls %j", async (value) => {
   const form = await readFilled(await contractFixture(), { name: value });
   expect(form.getTextField("name").getText()).toBe(value);
+});
+
+it("counts field characters in code points", () => {
+  expect(countFieldCharacters("😀😀")).toBe(2);
+  expect(countFieldCharacters("e\u0301")).toBe(2);
+  expect(countFieldCharacters("abc")).toBe(3);
+});
+
+it("counts astral characters as one against maxLength in fill", async () => {
+  // maxLength precedes glyph rejection (existing order): two astral
+  // code points fit a limit of 2, then glyph validation rejects them.
+  // The bundled font has no astral glyphs (verified: charset max U+FFFF),
+  // so UNSUPPORTED_CHARACTER here proves the code-point count passed.
+  await expect(
+    fillPdfFields(
+      await contractFixture({ maxLength: 2, empty: true }),
+      { name: "😀😀" },
+      await fontFixture,
+    ),
+  ).rejects.toThrow("UNSUPPORTED_CHARACTER");
+  await expect(
+    fillPdfFields(
+      await contractFixture({ maxLength: 1, empty: true }),
+      { name: "😀😀" },
+      await fontFixture,
+    ),
+  ).rejects.toThrow("VALUE_TOO_LONG");
 });
 
 it("preserves maxLength precedence before glyph rejection", async () => {

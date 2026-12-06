@@ -156,6 +156,17 @@ export function FormDocumentBriefPanel({
                 ? `${questionCount} fill-in question${questionCount === 1 ? "" : "s"} found. Narrative pages are skipped.`
                 : NO_FILL_IN_PLACES_MESSAGE}
             </p>
+            {!questionCount ? (
+              <>
+                <p className="mt-3 text-slate-300">
+                  No fill-in places were found in this document.
+                </p>
+                <p className="mt-2 text-slate-400">
+                  This may be a letter or guidance document you can read
+                  above. Upload a fillable form to complete it.
+                </p>
+              </>
+            ) : null}
             {fieldLabels.length ? (
               <ul className="mt-3 list-disc space-y-1 pl-5 marker:text-amber-200/50">
                 {fieldLabels.slice(0, 12).map((label) => (

@@ -44,6 +44,18 @@ it("extracts distinct pages in order without synthetic page markers", async () =
   expect(result).not.toMatch(/--\s*\d+\s+of\s+\d+\s*--/);
 });
 
+it("reads only up to the page limit and reports truncation", async () => {
+  const { extractPdfDocument } = await import("@/lib/forms/pdf-text");
+  const result = await extractPdfDocument(
+    await textPdf(["Page one text", "Page two text", "Page three text"]),
+    2,
+  );
+  expect(result.totalPages).toBe(3);
+  expect(result.pages.map((page) => page.pageNumber)).toEqual([1, 2]);
+  expect(result.text).toBe("Page one text\n\nPage two text");
+  expect(result.truncated).toBe(true);
+});
+
 it("returns an empty string for a real blank PDF", async () => {
   expect(await extractTextFromPdf(await textPdf([""]))).toBe("");
 });

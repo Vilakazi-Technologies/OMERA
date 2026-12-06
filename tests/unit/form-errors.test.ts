@@ -82,11 +82,23 @@ it("uses a human fallback without fillable jargon", () => {
   );
 });
 
-it("names the vision key for a scan instead of saying the file cannot be read", () => {
+it("describes a thin scan without naming any server configuration", () => {
   const message = scanNeedsVisionKeyMessage();
-  expect(message).toMatch(/OPENROUTER_API_KEY/);
+  expect(message).not.toMatch(/OPENROUTER_API_KEY|_API_KEY|env/i);
   expect(message).toMatch(/scan/i);
+  expect(message).toMatch(/text layer|too thin/i);
+  expect(message).toMatch(/clearer|original/i);
   expect(message).not.toMatch(/can't be read|cannot be read|format not accepted/i);
+});
+
+it("keeps password, format, and size errors instructive", () => {
+  expect(formErrorMessage("ENCRYPTED_PDF", "fallback")).toMatch(
+    /remove the password|unlock/i,
+  );
+  expect(formErrorMessage("UNSUPPORTED_FORMAT", "fallback")).toMatch(
+    /PDF.*Word.*Excel|Word document/i,
+  );
+  expect(formErrorMessage("FILE_TOO_LARGE", "fallback")).toMatch(/20 MB/);
 });
 
 it("briefs a document honestly when there are no fill-in places", () => {

@@ -5,13 +5,17 @@
  * exists; when session creation fails the uploaded object is removed.
  */
 
+import {
+  DOC_MIME,
+  DOCX_MIME,
+  XLSX_MIME,
+} from "@/lib/forms/received-document";
+
 export const FORMS_BUCKET = "omera-forms";
 export const FORM_PDF_CONTENT_TYPE = "application/pdf";
-export const FORM_DOC_CONTENT_TYPE = "application/msword";
-export const FORM_DOCX_CONTENT_TYPE =
-  "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-export const FORM_XLSX_CONTENT_TYPE =
-  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+export const FORM_DOC_CONTENT_TYPE = DOC_MIME;
+export const FORM_DOCX_CONTENT_TYPE = DOCX_MIME;
+export const FORM_XLSX_CONTENT_TYPE = XLSX_MIME;
 
 /**
  * Mimes we are willing to store an original under. Anything else (notably

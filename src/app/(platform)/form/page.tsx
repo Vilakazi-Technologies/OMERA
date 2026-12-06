@@ -10,7 +10,6 @@ import {
 import { ChatComposer } from "@/components/chat-composer";
 import { FormAnswerComposer } from "@/components/form-answer-composer";
 import { FormDocumentBriefPanel } from "@/components/form-document-brief";
-import { withRegistrationGuidance } from "@/lib/forms/registration-identity";
 import { PersonCsvPanel } from "@/components/person-csv-panel";
 import { LanguageSelect } from "@/components/language-select";
 import { useApp } from "@/context/app-provider";
@@ -55,6 +54,18 @@ type LocalSession = {
 };
 
 const FORM_REF_KEY = "omera-form-ref";
+
+// Generic client guidance only: the recorded legal name used for
+// registration pairing lives server-side and is applied at PATCH time.
+const REGISTRATION_LABEL =
+  /\b(registration number|company registration|ck number|cipc)\b/i;
+
+function withGenericRegistrationGuidance(label: string, prompt: string): string {
+  if (!REGISTRATION_LABEL.test(label)) return prompt;
+  if (prompt.toLowerCase().includes("registered name")) return prompt;
+  const trimmed = prompt.trim().replace(/[.]+$/, "");
+  return `${trimmed}. You can write the registration number and the registered name together in this answer.`;
+}
 
 function normalizeField(raw: unknown): ClientField | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
@@ -738,7 +749,7 @@ export default function FormFillPage() {
                     )}
                   </p>
                   <div className="mt-3 rounded-xl border border-indigo-500/30 bg-indigo-500/10 p-4 text-sm text-slate-100">
-                    {withRegistrationGuidance(current.field.label, current.field.prompt)}
+                    {withGenericRegistrationGuidance(current.field.label, current.field.prompt)}
                   </div>
                   {(current.field as ClientField).kind === "checkbox" ? (
                     <div className="mt-4 flex gap-2">

@@ -34,8 +34,17 @@ vi.mock("@/lib/db/form-sessions", () => ({
 vi.mock("@/lib/limits/rate-limit", () => ({
   allowRequest: vi.fn(() => true),
 }));
+vi.mock("@/lib/forms/infer-from-text", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/forms/infer-from-text")>();
+  return {
+    ...actual,
+    inferFieldsFromExtractedText: vi.fn(actual.inferFieldsFromExtractedText),
+  };
+});
 import { requireIdentity } from "@/lib/auth/require-identity";
 import { allowRequest } from "@/lib/limits/rate-limit";
+import { inferFieldsFromExtractedText } from "@/lib/forms/infer-from-text";
 import { requireRequestOrigin } from "@/lib/auth/request-origin";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import { inspectPdfFields } from "@/lib/forms/pdf-fields";
@@ -184,6 +193,7 @@ beforeEach(() => {
   bucketState.failRemove = false;
   bucketState.removeError = undefined;
   vi.mocked(allowRequest).mockReturnValue(true);
+  vi.mocked(inferFieldsFromExtractedText).mockClear();
   vi.mocked(requireIdentity).mockResolvedValue({
     userId: "omera-user-1",
     authUserId: "auth-1",
@@ -348,7 +358,7 @@ it("a_valid_pdf_with_no_blanks_still_starts_a_session", async () => {
 
 it("a_long_pack_without_acroform_is_inferred_not_rejected", async () => {
   vi.mocked(inspectPdfFields).mockRejectedValueOnce(
-    new Error("PDF_PAGE_LIMIT"),
+    new Error("NO_FILLABLE_FIELDS"),
   );
   vi.mocked(inferFormFieldsFromDocument).mockResolvedValueOnce(INTERPRETED);
   const response = await POST(postPdf(PDF_BYTES));
@@ -540,7 +550,7 @@ it("an_unsupported_format_returns_415", async () => {
 
 it("a_long_pack_with_too_many_acroform_fields_is_inferred_not_rejected", async () => {
   vi.mocked(inspectPdfFields).mockRejectedValueOnce(
-    new Error("PDF_FIELD_LIMIT"),
+    new Error("NO_FILLABLE_FIELDS"),
   );
   vi.mocked(inferFormFieldsFromDocument).mockResolvedValueOnce(INTERPRETED);
   const response = await POST(postPdf(PDF_BYTES));
@@ -658,6 +668,24 @@ it("a_failed_orphan_cleanup_is_logged_by_name_only", async () => {
   } finally {
     spy.mockRestore();
   }
+});
+
+it("the_fallback_path_does_not_merge_printed_fields_twice", async () => {
+  vi.mocked(inspectPdfFields).mockRejectedValueOnce(
+    new Error("NO_FILLABLE_FIELDS"),
+  );
+  vi.mocked(inferFormFieldsFromDocument).mockResolvedValueOnce(INTERPRETED);
+  const response = await POST(postPdf(PDF_BYTES));
+  expect(response.status).toBe(201);
+  expect(vi.mocked(inferFormFieldsFromDocument)).toHaveBeenCalled();
+  expect(vi.mocked(inferFieldsFromExtractedText)).not.toHaveBeenCalled();
+});
+
+it("the_acroform_path_merges_printed_fields", async () => {
+  const response = await POST(postPdf(PDF_BYTES));
+  expect(response.status).toBe(201);
+  expect(vi.mocked(inferFormFieldsFromDocument)).not.toHaveBeenCalled();
+  expect(vi.mocked(inferFieldsFromExtractedText)).toHaveBeenCalled();
 });
 
 it("an_unexpected_error_keeps_its_message_out_of_the_log", async () => {

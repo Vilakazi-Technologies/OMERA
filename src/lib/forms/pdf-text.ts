@@ -1,6 +1,6 @@
 import { ensurePdfJsDom } from "@/lib/forms/pdfjs-dom";
 import { FORM_PDF_READ_PAGE_LIMIT, FORM_VISION_MAX_PAGES } from "@/lib/forms/pdf-limits";
-import { extractText, getDocumentProxy } from "unpdf";
+import { getDocumentProxy } from "unpdf";
 
 ensurePdfJsDom();
 
@@ -65,14 +65,29 @@ export async function extractPdfDocument(
   let pdf: Awaited<ReturnType<typeof getDocumentProxy>> | undefined;
   try {
     pdf = await getDocumentProxy(data);
-    const extracted = await extractText(pdf, { mergePages: false });
-    const pageTexts = Array.isArray(extracted.text)
-      ? extracted.text
-      : [extracted.text];
-    const totalPages =
-      extracted.totalPages > 0 ? extracted.totalPages : pageTexts.length;
-    const limit = Math.min(totalPages, maxPages, pageTexts.length);
-    const pages: PdfPageText[] = pageTexts.slice(0, limit).map((text, index) => ({
+    // Page-count pre-check, then per-page extraction up to the limit
+    // only: pages past FORM_PDF_READ_PAGE_LIMIT are never extracted.
+    // The per-page join below replicates unpdf's getPageText exactly
+    // (items with str, hasEOL -> "\n", joined with ""), preserving the
+    // output format extractText(mergePages:false) produced.
+    const totalPages = pdf.numPages;
+    if (!Number.isFinite(totalPages) || totalPages < 0) {
+      throw new Error("MALFORMED_PDF");
+    }
+    const limit = Math.min(totalPages, maxPages);
+    const pageTexts: string[] = [];
+    for (let pageNumber = 1; pageNumber <= limit; pageNumber += 1) {
+      const page = await pdf.getPage(pageNumber);
+      const content = await page.getTextContent();
+      const text = (
+        content.items as Array<{ str?: unknown; hasEOL?: unknown }>
+      )
+        .filter((item) => item.str != null)
+        .map((item) => `${String(item.str)}${item.hasEOL ? "\n" : ""}`)
+        .join("");
+      pageTexts.push(text);
+    }
+    const pages: PdfPageText[] = pageTexts.map((text, index) => ({
       pageNumber: index + 1,
       text: (text ?? "").replace(/\n?--\s*\d+\s+of\s+\d+\s*--\n?/g, "\n").trim(),
     }));

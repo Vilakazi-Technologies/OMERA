@@ -9,6 +9,22 @@ import {
   FORM_PDF_INSPECT_FIELD_LIMIT,
 } from "@/lib/forms/pdf-limits";
 
+/** Field maxLength counts unicode code points, not UTF-16 units. */
+export function countFieldCharacters(value: string): number {
+  return [...value].length;
+}
+
+function setFieldValue<T>(run: () => T): T {
+  try {
+    return run();
+  } catch (error) {
+    if (error instanceof Error && error.name === "ExceededMaxLengthError") {
+      throw new Error("VALUE_TOO_LONG");
+    }
+    throw error;
+  }
+}
+
 export type PdfFieldInfo = {
   id: string;
   kind: "text" | "checkbox" | "choice" | "signature";
@@ -288,7 +304,11 @@ export async function fillPdfFields(
     }
     if (typeof value !== "string") throw new Error("INVALID_TEXT");
     if (info.required && !value.trim()) throw new Error("REQUIRED_FIELD");
-    if (info.maxLength !== undefined && value.length > info.maxLength) throw new Error("VALUE_TOO_LONG");
+    if (
+      info.maxLength !== undefined &&
+      countFieldCharacters(value) > info.maxLength
+    )
+      throw new Error("VALUE_TOO_LONG");
     if (info.kind === "signature") {
       if (!(field instanceof PDFSignature)) throw new Error("FIELD_TYPE_MISMATCH");
       if (typeof value !== "string") throw new Error("INVALID_TEXT");
@@ -302,12 +322,12 @@ export async function fillPdfFields(
     if (info.kind === "text") {
       if (!(field instanceof PDFTextField)) throw new Error("FIELD_TYPE_MISMATCH");
       validateGlyphs(value);
-      field.setText(value);
+      setFieldValue(() => field.setText(value));
     } else {
       if (value && !info.options?.includes(value)) throw new Error("INVALID_CHOICE");
       validateGlyphs(value);
       if (field instanceof PDFDropdown || field instanceof PDFRadioGroup) {
-        if (value) field.select(value);
+        if (value) setFieldValue(() => field.select(value));
         else field.clear();
       } else {
         throw new Error("FIELD_TYPE_MISMATCH");

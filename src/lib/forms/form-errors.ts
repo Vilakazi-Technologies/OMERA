@@ -1,14 +1,12 @@
 import { FORM_PDF_FILE_LIMIT_MB } from "@/lib/forms/pdf-limits";
 
-/** Server env var for the OpenRouter vision route that reads scanned pages. */
-export const VISION_KEY_ENV_VAR = "OPENROUTER_API_KEY";
-
 /**
- * A scan still returns whatever text was extracted. This names the missing
- * key instead of telling the person the file cannot be read.
+ * A scan still returns whatever text was extracted. Neutral copy: the
+ * text layer is too thin, so suggest a clearer copy or the original PDF
+ * instead of telling the person the file cannot be read.
  */
 export function scanNeedsVisionKeyMessage(): string {
-  return `This scan needs the vision key before the page images can be read. Set ${VISION_KEY_ENV_VAR} on the server. The briefing includes whatever text could be extracted, and any questions found there can still be answered.`;
+  return "This is a scanned document and its text layer is too thin to read fully. Upload a clearer copy or the original PDF if you can. The briefing includes whatever text could be extracted, and any questions found there can still be answered.";
 }
 
 /** Shown on the briefing when a readable PDF has no questions to complete. */

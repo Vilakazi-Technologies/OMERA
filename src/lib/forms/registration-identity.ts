@@ -1,3 +1,5 @@
+import "server-only";
+
 /**
  * Company registration answers may include the registered name.
  * The legal name is the one on the company quotation:
@@ -35,12 +37,3 @@ export function pairRegistrationIdentity(
   return `${match[1]}, ${name}`;
 }
 
-/** Shown on the registration question. Does not guess a number or a company. */
-export function withRegistrationGuidance(label: string, prompt: string): string {
-  if (!isCompanyRegistrationLabel(label)) return prompt;
-  const guidance =
-    `You can write the registration number and the registered name together in this answer. When the registered name is ${RECORDED_LEGAL_NAME}, include that name with the number.`;
-  if (prompt.toLowerCase().includes("registered name")) return prompt;
-  const trimmed = prompt.trim().replace(/[.]+$/, "");
-  return `${trimmed}. ${guidance}`;
-}

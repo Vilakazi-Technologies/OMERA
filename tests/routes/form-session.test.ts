@@ -254,6 +254,31 @@ it("a_deletion_removes_the_owned_objects", async () => {
   ]);
 });
 
+it("a_registration_answer_is_paired_with_the_legal_name_server_side", async () => {
+  vi.mocked(getFormSession).mockResolvedValueOnce({
+    ...stored(),
+    fields: [
+      {
+        id: "reg",
+        label: "Company registration",
+        type: "text",
+        required: true,
+        prompt: "What is your company registration number?",
+        kind: "text",
+      },
+    ],
+  });
+  const response = await PATCH(
+    patchRequest({ answers: { reg: "2020/123456/07" }, revision: 3 }),
+    { params: Promise.resolve({ id: SESSION_ID }) },
+  );
+  expect(response.status).toBe(200);
+  const patch = vi.mocked(applyAnswerPatch).mock.calls[0][2];
+  expect(patch.fields[0]?.value).toBe(
+    "2020/123456/07, MPETHWA TECHNOLOGIES (Pty) Ltd",
+  );
+});
+
 it("a_non_integer_or_string_current_index_returns_400", async () => {
   for (const currentIndex of ["2", 1.5, -1, null]) {
     const response = await PATCH(

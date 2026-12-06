@@ -163,11 +163,15 @@ function pause(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function toStored(fields: InferredRaw[]): StoredFormField[] {
-  const used = new Set<string>();
+function toStored(
+  fields: InferredRaw[],
+  used: Set<string> = new Set<string>(),
+  indexOffset = 0,
+): StoredFormField[] {
   return fields.map((field, index) => {
-    let id = slugId(field.label, index + 1);
-    while (used.has(id)) id = `${id}_${index}`;
+    const globalIndex = indexOffset + index;
+    let id = slugId(field.label, globalIndex + 1);
+    while (used.has(id)) id = `${id}_${globalIndex}`;
     used.add(id);
     return {
       id,
@@ -223,6 +227,9 @@ async function inferFromVision(
   const collected: StoredFormField[] = [];
   const subjects: string[] = [];
   const transcripts: string[] = [];
+  // One used-slug set (and running index) across every vision chunk, so
+  // the same label in two chunks can never mint the same field id.
+  const usedIds = new Set<string>();
   let lastError: unknown;
   for (const chunk of chunks) {
     for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -243,7 +250,9 @@ async function inferFromVision(
           chunk,
           parseVisionPayload,
         );
-        collected.push(...toStored(payload.fields));
+        collected.push(
+          ...toStored(payload.fields, usedIds, collected.length),
+        );
         if (payload.subject) subjects.push(payload.subject);
         if (payload.transcript) transcripts.push(payload.transcript);
         lastError = undefined;

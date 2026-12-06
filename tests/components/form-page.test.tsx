@@ -452,6 +452,16 @@ describe("form page review flow", () => {
     expect(screen.getByText(/no fill-in blanks/i)).toBeVisible();
     expect(screen.getByText(/Omera read this document/i)).toBeVisible();
     expect(
+      screen.getByText("No fill-in places were found in this document."),
+    ).toBeVisible();
+    expect(
+      screen.getByText(/letter or guidance document you can read above/i),
+    ).toBeVisible();
+    expect(
+      screen.getByText(/upload a fillable form to complete it/i),
+    ).toBeVisible();
+    expect(screen.getByText("What Omera read")).toBeVisible();
+    expect(
       screen.queryByRole("button", { name: "Start filling" }),
     ).toBeNull();
     fireEvent.click(

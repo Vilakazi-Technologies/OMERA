@@ -184,6 +184,41 @@ it("reads every blank from a scan transcript instead of stopping at the first fi
   expect(doc.briefingText).toMatch(/housing tender/i);
 });
 
+it("vision_chunk_slug_collisions_stay_unique_across_chunks", async () => {
+  vi.mocked(extractPdfDocument).mockResolvedValueOnce(textDoc(""));
+  vi.mocked(screenshotPdfPages).mockResolvedValueOnce([
+    "data:image/png;base64,1",
+    "data:image/png;base64,2",
+    "data:image/png;base64,3",
+    "data:image/png;base64,4",
+    "data:image/png;base64,5",
+  ]);
+  vi.mocked(completeOpenRouterVisionJson).mockImplementation(
+    async (_config, _system, _input, images, parse) =>
+      parse({
+        subject: "",
+        transcript: "",
+        fields: [
+          {
+            label:
+              images.length > 1
+                ? "Supplier contact person for written correspondence alpha"
+                : "Supplier contact person for written correspondence beta",
+            prompt: "What is your supplier contact person?",
+            kind: "text",
+            required: true,
+          },
+        ],
+      }),
+  );
+  const fields = await inferFormFieldsFromDocument(PDF_BYTES, {
+    languageId: "eng",
+  });
+  expect(fields).toHaveLength(2);
+  const ids = fields.map((field) => field.id);
+  expect(new Set(ids).size).toBe(2);
+});
+
 it("uses vision when extracted text is too short", async () => {
   vi.mocked(extractPdfDocument).mockResolvedValueOnce(textDoc("short"));
   vi.mocked(screenshotPdfPages).mockResolvedValueOnce([

@@ -136,20 +136,14 @@ function parseMultipart(
 const PDF_ERRORS = new Set([
   "INVALID_PDF",
   "INVALID_PDF_SIZE",
-  "PDF_PAGE_LIMIT",
-  "PDF_FIELD_LIMIT",
   "NO_FILLABLE_FIELDS",
   "UNSUPPORTED_XFA",
-  "UNSUPPORTED_FIELD_TYPE",
   "ENCRYPTED_PDF",
 ]);
 
-/** Missing AcroForm, over-long packs, or odd widgets still get a text/vision path. */
+/** Missing AcroForm or odd widgets still get a text/vision path. */
 const INFER_FALLBACK = new Set([
   "NO_FILLABLE_FIELDS",
-  "PDF_PAGE_LIMIT",
-  "PDF_FIELD_LIMIT",
-  "UNSUPPORTED_FIELD_TYPE",
   "UNSUPPORTED_XFA",
   "INVALID_PDF",
   "MALFORMED_PDF",
@@ -350,6 +344,7 @@ export async function POST(request: Request) {
     let interpreted: StoredFormField[];
     let documentKind: FormDocumentKind = "acroform";
     let inspectErrorCode: string | undefined;
+    let usedInferFallback = false;
     try {
       const inspected = await inspectPdfFields(file.bytes);
       try {
@@ -364,6 +359,7 @@ export async function POST(request: Request) {
       const code = classifyInspectError(error);
       if (!INFER_FALLBACK.has(code)) throw new ApiError(code, 422);
       inspectErrorCode = code;
+      usedInferFallback = true;
       try {
         interpreted = await inferFormFieldsFromDocument(file.bytes, {
           languageId,
@@ -374,10 +370,14 @@ export async function POST(request: Request) {
       }
       documentKind = "flat";
     }
-    interpreted = mergeFillFields(
-      interpreted,
-      inferFieldsFromExtractedText(extracted.text),
-    );
+    // The infer fallback already merges printed-text fields inside
+    // inferFormFieldsFromDocument; merging again here only re-dedupes.
+    if (!usedInferFallback) {
+      interpreted = mergeFillFields(
+        interpreted,
+        inferFieldsFromExtractedText(extracted.text),
+      );
+    }
 
     const fieldHints = interpreted.map((field) => ({
       label: field.label,
