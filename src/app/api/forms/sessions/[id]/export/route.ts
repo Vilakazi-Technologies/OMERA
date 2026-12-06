@@ -3,7 +3,11 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { NextResponse } from "next/server";
 import { ApiError, apiErrorResponse } from "@/lib/http/api-error";
-import { requireIdentity } from "@/lib/auth/require-identity";
+import {
+  isClerkUserId,
+  requireIdentity,
+} from "@/lib/auth/require-identity";
+import { allowRequest } from "@/lib/limits/rate-limit";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import {
   getFormSession,
@@ -70,6 +74,12 @@ function safeFileName(fileName: string, extension: "pdf" | "docx"): string {
 export async function GET(_req: Request, { params }: Params) {
   try {
     const identity = await requireIdentity();
+    if (isClerkUserId(identity.userId)) {
+      throw new ApiError("SERVICE_UNAVAILABLE", 503);
+    }
+    if (!allowRequest(`forms-export:${identity.userId}`, 20, 60_000)) {
+      throw new ApiError("RATE_LIMITED", 429);
+    }
     const { id } = await params;
     const session = await getFormSession(id, identity.userId);
     if (!session) throw new ApiError("NOT_FOUND", 404);

@@ -2,7 +2,11 @@ import { NextResponse } from "next/server";
 import { ApiError, apiErrorResponse } from "@/lib/http/api-error";
 import { readJsonBody } from "@/lib/http/read-body";
 import { requireRequestOrigin } from "@/lib/auth/request-origin";
-import { requireIdentity } from "@/lib/auth/require-identity";
+import {
+  isClerkUserId,
+  requireIdentity,
+} from "@/lib/auth/require-identity";
+import { allowRequest } from "@/lib/limits/rate-limit";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import {
   validateSubmittedAnswers,
@@ -43,9 +47,16 @@ type PatchedStoredField = Omit<StoredFormField, "value"> & {
   value?: string | boolean;
 };
 
+function assertCloudIdentity(userId: string): void {
+  if (isClerkUserId(userId)) {
+    throw new ApiError("SERVICE_UNAVAILABLE", 503);
+  }
+}
+
 export async function GET(_req: Request, { params }: Params) {
   try {
     const identity = await requireIdentity();
+    assertCloudIdentity(identity.userId);
     const { id } = await params;
     const session = await getFormSession(id, identity.userId);
     if (!session) throw new ApiError("NOT_FOUND", 404);
@@ -58,7 +69,11 @@ export async function GET(_req: Request, { params }: Params) {
 export async function PATCH(req: Request, { params }: Params) {
   try {
     const identity = await requireIdentity();
+    assertCloudIdentity(identity.userId);
     requireRequestOrigin(req);
+    if (!allowRequest(`forms-patch:${identity.userId}`, 300, 60_000)) {
+      throw new ApiError("RATE_LIMITED", 429);
+    }
     const raw = await readJsonBody(req);
     if (!isRecord(raw)) throw new ApiError("INVALID_PATCH", 400);
     // Answer patches only: stored definitions and document metadata are
@@ -75,6 +90,15 @@ export async function PATCH(req: Request, { params }: Params) {
     const { answers, revision, currentIndex } = raw;
     if (!isRecord(answers) || typeof revision !== "number") {
       throw new ApiError("INVALID_PATCH", 400);
+    }
+    if (
+      currentIndex !== undefined &&
+      (typeof currentIndex !== "number" ||
+        !Number.isFinite(currentIndex) ||
+        !Number.isInteger(currentIndex) ||
+        currentIndex < 0)
+    ) {
+      throw new ApiError("INVALID_REQUEST", 400);
     }
     const { id } = await params;
     const session = await getFormSession(id, identity.userId);
@@ -145,7 +169,11 @@ export async function PATCH(req: Request, { params }: Params) {
 export async function DELETE(_req: Request, { params }: Params) {
   try {
     const identity = await requireIdentity();
+    assertCloudIdentity(identity.userId);
     requireRequestOrigin(_req);
+    if (!allowRequest(`forms-delete:${identity.userId}`, 30, 60_000)) {
+      throw new ApiError("RATE_LIMITED", 429);
+    }
     const { id } = await params;
     const session = await getFormSession(id, identity.userId);
     if (!session) throw new ApiError("NOT_FOUND", 404);
@@ -162,7 +190,13 @@ export async function DELETE(_req: Request, { params }: Params) {
         }
         failure = error;
       }
-      if (failure) throw new ApiError("OBJECT_DELETE_FAILED", 502);
+      if (failure) {
+        console.error(
+          "[forms/session] OBJECT_DELETE_FAILED",
+          failure instanceof Error ? failure.name : "UnknownError",
+        );
+        throw new ApiError("OBJECT_DELETE_FAILED", 502);
+      }
     }
     return NextResponse.json({ deleted: true });
   } catch (error) {

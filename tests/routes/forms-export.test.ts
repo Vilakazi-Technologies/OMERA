@@ -10,6 +10,10 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 vi.mock("@/lib/auth/require-identity", () => ({
   requireIdentity: vi.fn(),
+  isClerkUserId: (userId: string) => userId.startsWith("user_"),
+}));
+vi.mock("@/lib/limits/rate-limit", () => ({
+  allowRequest: vi.fn(() => true),
 }));
 vi.mock("@/lib/supabase/admin", () => ({
   getSupabaseAdmin: vi.fn(),
@@ -19,6 +23,7 @@ vi.mock("@/lib/db/form-sessions", () => ({
   updateFormSession: vi.fn(),
 }));
 import { requireIdentity } from "@/lib/auth/require-identity";
+import { allowRequest } from "@/lib/limits/rate-limit";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import { getFormSession, updateFormSession } from "@/lib/db/form-sessions";
 import type {
@@ -155,6 +160,7 @@ function getRequest(): Request {
 const params = { params: Promise.resolve({ id: SESSION_ID }) };
 
 beforeEach(() => {
+  vi.mocked(allowRequest).mockReturnValue(true);
   vi.mocked(requireIdentity).mockResolvedValue({
     userId: "omera-user-1",
     authUserId: "auth-1",
@@ -589,6 +595,32 @@ it("a_dropdown_with_no_options_exports_via_the_answers_appendix", async () => {
   expect(new TextDecoder().decode(bytes.slice(0, 5))).toBe("%PDF-");
   const filled = await PDFDocument.load(bytes);
   expect(filled.getPageCount()).toBe(2);
+});
+
+it("a_clerk_fallback_identity_fails_closed", async () => {
+  vi.mocked(requireIdentity).mockResolvedValueOnce({
+    userId: "user_clerkfallback1",
+    authUserId: "user_clerkfallback1",
+  } as never);
+  const response = await GET(getRequest(), params);
+  expect(response.status).toBe(503);
+  expect(await response.json()).toStrictEqual({
+    error: "SERVICE_UNAVAILABLE",
+  });
+  expect(vi.mocked(getFormSession)).not.toHaveBeenCalled();
+});
+
+it("export_is_rate_limited", async () => {
+  vi.mocked(allowRequest).mockReturnValue(false);
+  const response = await GET(getRequest(), params);
+  expect(response.status).toBe(429);
+  expect(await response.json()).toStrictEqual({ error: "RATE_LIMITED" });
+  expect(vi.mocked(allowRequest)).toHaveBeenCalledWith(
+    "forms-export:omera-user-1",
+    20,
+    60_000,
+  );
+  expect(vi.mocked(getFormSession)).not.toHaveBeenCalled();
 });
 
 it("an_optionless_dropdown_with_other_widgets_exports_hybrid", async () => {

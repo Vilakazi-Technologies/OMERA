@@ -2,6 +2,10 @@ import { beforeEach, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/auth/require-identity", () => ({
   requireIdentity: vi.fn(),
+  isClerkUserId: (userId: string) => userId.startsWith("user_"),
+}));
+vi.mock("@/lib/limits/rate-limit", () => ({
+  allowRequest: vi.fn(() => true),
 }));
 vi.mock("@/lib/auth/request-origin", () => ({
   requireRequestOrigin: vi.fn(),
@@ -15,6 +19,7 @@ vi.mock("@/lib/db/form-sessions", () => ({
   getFormSession: vi.fn(),
 }));
 import { requireIdentity } from "@/lib/auth/require-identity";
+import { allowRequest } from "@/lib/limits/rate-limit";
 import { requireRequestOrigin } from "@/lib/auth/request-origin";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import {
@@ -78,6 +83,7 @@ function patchRequest(body: unknown): Request {
 }
 
 beforeEach(() => {
+  vi.mocked(allowRequest).mockReturnValue(true);
   vi.mocked(requireIdentity).mockResolvedValue({
     userId: "omera-user-1",
     authUserId: "auth-1",
@@ -246,4 +252,118 @@ it("a_deletion_removes_the_owned_objects", async () => {
     ["omera-user-1/session-1/form.pdf"],
     ["omera-user-1/session-1/form.pdf"],
   ]);
+});
+
+it("a_non_integer_or_string_current_index_returns_400", async () => {
+  for (const currentIndex of ["2", 1.5, -1, null]) {
+    const response = await PATCH(
+      patchRequest({
+        answers: { full_name: "Thendo" },
+        revision: 3,
+        currentIndex,
+      }),
+      { params: Promise.resolve({ id: SESSION_ID }) },
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toStrictEqual({
+      error: "INVALID_REQUEST",
+    });
+  }
+  expect(vi.mocked(applyAnswerPatch)).not.toHaveBeenCalled();
+});
+
+it("a_clerk_fallback_identity_fails_closed_on_read_patch_and_delete", async () => {
+  vi.mocked(requireIdentity).mockResolvedValue({
+    userId: "user_clerkfallback1",
+    authUserId: "user_clerkfallback1",
+  } as never);
+  const read = await GET(
+    new Request(`https://omera.example/api/forms/sessions/${SESSION_ID}`),
+    { params: Promise.resolve({ id: SESSION_ID }) },
+  );
+  expect(read.status).toBe(503);
+  expect(await read.json()).toStrictEqual({
+    error: "SERVICE_UNAVAILABLE",
+  });
+  const patch = await PATCH(
+    patchRequest({ answers: { full_name: "Thendo" }, revision: 3 }),
+    { params: Promise.resolve({ id: SESSION_ID }) },
+  );
+  expect(patch.status).toBe(503);
+  const del = await DELETE(
+    new Request(`https://omera.example/api/forms/sessions/${SESSION_ID}`, {
+      method: "DELETE",
+    }),
+    { params: Promise.resolve({ id: SESSION_ID }) },
+  );
+  expect(del.status).toBe(503);
+  expect(vi.mocked(applyAnswerPatch)).not.toHaveBeenCalled();
+  expect(vi.mocked(deleteFormSession)).not.toHaveBeenCalled();
+});
+
+it("patch_and_delete_are_rate_limited", async () => {
+  vi.mocked(allowRequest).mockReturnValue(false);
+  const patch = await PATCH(
+    patchRequest({ answers: { full_name: "Thendo" }, revision: 3 }),
+    { params: Promise.resolve({ id: SESSION_ID }) },
+  );
+  expect(patch.status).toBe(429);
+  expect(await patch.json()).toStrictEqual({ error: "RATE_LIMITED" });
+  expect(vi.mocked(allowRequest)).toHaveBeenCalledWith(
+    "forms-patch:omera-user-1",
+    300,
+    60_000,
+  );
+  expect(vi.mocked(applyAnswerPatch)).not.toHaveBeenCalled();
+
+  vi.mocked(allowRequest).mockReturnValue(false);
+  const del = await DELETE(
+    new Request(`https://omera.example/api/forms/sessions/${SESSION_ID}`, {
+      method: "DELETE",
+    }),
+    { params: Promise.resolve({ id: SESSION_ID }) },
+  );
+  expect(del.status).toBe(429);
+  expect(vi.mocked(allowRequest)).toHaveBeenCalledWith(
+    "forms-delete:omera-user-1",
+    30,
+    60_000,
+  );
+  expect(vi.mocked(deleteFormSession)).not.toHaveBeenCalled();
+});
+
+it("a_failed_object_removal_after_retries_logs_name_only_and_502s", async () => {
+  vi.mocked(deleteFormSession).mockResolvedValueOnce({
+    deleted: true,
+    storagePath: "omera-user-1/session-1/form.pdf",
+  });
+  vi.mocked(getSupabaseAdmin).mockReturnValue({
+    storage: {
+      from: () => ({
+        remove: async () => ({ error: new Error("SECRET_REMOVE_9x") }),
+      }),
+    },
+  } as never);
+  const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    const response = await DELETE(
+      new Request(`https://omera.example/api/forms/sessions/${SESSION_ID}`, {
+        method: "DELETE",
+      }),
+      { params: Promise.resolve({ id: SESSION_ID }) },
+    );
+    expect(response.status).toBe(502);
+    expect(await response.json()).toStrictEqual({
+      error: "OBJECT_DELETE_FAILED",
+    });
+    expect(spy).toHaveBeenCalledWith(
+      "[forms/session] OBJECT_DELETE_FAILED",
+      "Error",
+    );
+    expect(spy.mock.calls.flat().map(String).join(" ")).not.toContain(
+      "SECRET_REMOVE_9x",
+    );
+  } finally {
+    spy.mockRestore();
+  }
 });

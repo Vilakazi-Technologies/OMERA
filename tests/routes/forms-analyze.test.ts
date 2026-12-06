@@ -4,6 +4,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/auth/require-identity", () => ({
   requireIdentity: vi.fn(),
+  isClerkUserId: (userId: string) => userId.startsWith("user_"),
 }));
 vi.mock("@/lib/auth/request-origin", () => ({
   requireRequestOrigin: vi.fn(),
@@ -34,6 +35,7 @@ vi.mock("@/lib/limits/rate-limit", () => ({
   allowRequest: vi.fn(() => true),
 }));
 import { requireIdentity } from "@/lib/auth/require-identity";
+import { allowRequest } from "@/lib/limits/rate-limit";
 import { requireRequestOrigin } from "@/lib/auth/request-origin";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import { inspectPdfFields } from "@/lib/forms/pdf-fields";
@@ -135,6 +137,8 @@ function fakeBucket(state: {
   contentTypes: string[];
   failUpload?: boolean;
   uploadError?: unknown;
+  failRemove?: boolean;
+  removeError?: unknown;
 }) {
   return {
     upload: vi.fn(
@@ -153,6 +157,9 @@ function fakeBucket(state: {
     ),
     remove: vi.fn(async (paths: string[]) => {
       state.removed.push(...paths);
+      if (state.failRemove) {
+        return { error: state.removeError ?? new Error("remove failed") };
+      }
       return { error: null };
     }),
   };
@@ -164,6 +171,8 @@ const bucketState = {
   contentTypes: [] as string[],
   failUpload: false,
   uploadError: undefined as unknown,
+  failRemove: false,
+  removeError: undefined as unknown,
 };
 
 beforeEach(() => {
@@ -172,6 +181,9 @@ beforeEach(() => {
   bucketState.contentTypes.length = 0;
   bucketState.failUpload = false;
   bucketState.uploadError = undefined;
+  bucketState.failRemove = false;
+  bucketState.removeError = undefined;
+  vi.mocked(allowRequest).mockReturnValue(true);
   vi.mocked(requireIdentity).mockResolvedValue({
     userId: "omera-user-1",
     authUserId: "auth-1",
@@ -593,6 +605,59 @@ it("pdf_extract_failure_keeps_the_error_cause_out_of_the_log", async () => {
   expect(response.status).toBe(201);
   expect(spy.mock.calls.flat().map(String).join(" ")).not.toContain(PRIVACY_MARKER);
   spy.mockRestore();
+});
+
+it("intake_caps_file_name_and_rejects_unknown_languages", async () => {
+  const longName = `${"a".repeat(250)}.pdf`;
+  const response = await POST(
+    postPdf(PDF_BYTES, {
+      fileName: longName,
+      languageId: "not-a-known-language-x".repeat(3),
+    }),
+  );
+  expect(response.status).toBe(201);
+  const created = vi.mocked(createFormSession).mock.calls.at(-1)?.[0] as {
+    fileName: string;
+    languageId: string;
+  };
+  expect(created.fileName).toHaveLength(200);
+  expect(created.languageId).toBe("eng");
+});
+
+it("a_clerk_fallback_identity_fails_closed", async () => {
+  vi.mocked(requireIdentity).mockResolvedValueOnce({
+    userId: "user_clerkfallback1",
+    authUserId: "user_clerkfallback1",
+  } as never);
+  const response = await POST(postPdf(PDF_BYTES));
+  expect(response.status).toBe(503);
+  expect(await response.json()).toStrictEqual({
+    error: "SERVICE_UNAVAILABLE",
+  });
+  expect(vi.mocked(createFormSession)).not.toHaveBeenCalled();
+  expect(bucketState.uploaded).toEqual([]);
+});
+
+it("a_failed_orphan_cleanup_is_logged_by_name_only", async () => {
+  bucketState.failRemove = true;
+  bucketState.removeError = new Error(PRIVACY_MARKER);
+  vi.mocked(createFormSession).mockRejectedValueOnce(
+    new Error("db unavailable"),
+  );
+  const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    const response = await POST(postPdf(PDF_BYTES));
+    expect(response.status).toBe(502);
+    expect(spy).toHaveBeenCalledWith(
+      "[forms/analyze] ORPHAN_OBJECT_REMOVE_FAILED",
+      "FormStorageError",
+    );
+    expect(spy.mock.calls.flat().map(String).join(" ")).not.toContain(
+      PRIVACY_MARKER,
+    );
+  } finally {
+    spy.mockRestore();
+  }
 });
 
 it("an_unexpected_error_keeps_its_message_out_of_the_log", async () => {

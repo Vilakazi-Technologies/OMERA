@@ -145,8 +145,6 @@ export async function updateFormSession(
     currentIndex?: number;
     status?: FormDocumentStatus;
     revision?: number;
-    documentSha256?: string;
-    storagePath?: string | null;
   },
   opts?: { expectedRevision?: number },
 ): Promise<FormSessionRecord> {
@@ -163,12 +161,6 @@ export async function updateFormSession(
   }
   if (patch.status !== undefined) update["status"] = patch.status;
   if (patch.revision !== undefined) update["revision"] = patch.revision;
-  if (patch.documentSha256 !== undefined) {
-    update["document_sha256"] = patch.documentSha256;
-  }
-  if (patch.storagePath !== undefined) {
-    update["storage_path"] = patch.storagePath;
-  }
   const runUpdate = async (columns: string) => {
     let query = supabase
       .from("omera_form_sessions")
@@ -256,13 +248,15 @@ export async function listFormSessions(
     .from("omera_form_sessions")
     .select(FULL_COLUMNS)
     .eq("user_id", userId)
-    .order("updated_at", { ascending: false });
+    .order("updated_at", { ascending: false })
+    .limit(500);
   if (missingBriefColumn(error)) {
     const retry = await supabase
       .from("omera_form_sessions")
       .select(LEGACY_COLUMNS)
       .eq("user_id", userId)
-      .order("updated_at", { ascending: false });
+      .order("updated_at", { ascending: false })
+      .limit(500);
     data = retry.data as typeof data;
     error = retry.error;
   }

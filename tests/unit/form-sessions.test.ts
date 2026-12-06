@@ -4,7 +4,10 @@ vi.mock("@/lib/supabase/admin", () => ({
   getSupabaseAdmin: vi.fn(),
 }));
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
-import { updateFormSession } from "@/lib/db/form-sessions";
+import {
+  listFormSessions,
+  updateFormSession,
+} from "@/lib/db/form-sessions";
 
 const ROW = {
   id: "session-1",
@@ -75,20 +78,6 @@ it("a_status_only_completion_update_never_touches_stored_answers", async () => {
   expect(record.status).toBe("review");
 });
 
-it("a_storage_backfill_update_sets_path_and_digest_only", async () => {
-  const captured = newCaptured();
-  vi.mocked(getSupabaseAdmin).mockReturnValue(adminFake(captured));
-  await updateFormSession("session-1", "omera-user-1", {
-    storagePath: "u/s/form.pdf",
-    documentSha256: "def",
-  });
-  const sent = captured.update[0] as Record<string, unknown>;
-  expect(sent["storage_path"]).toBe("u/s/form.pdf");
-  expect(sent["document_sha256"]).toBe("def");
-  expect(sent).not.toHaveProperty("fields_json");
-  expect(sent).not.toHaveProperty("current_index");
-});
-
 it("an_expected_revision_adds_a_revision_predicate", async () => {
   const captured = newCaptured();
   vi.mocked(getSupabaseAdmin).mockReturnValue(adminFake(captured));
@@ -153,4 +142,27 @@ it("a_revision_predicate_is_applied_on_the_brief_retry_too", async () => {
   expect(captured.eqs).toHaveLength(2);
   expect(captured.eqs[0]).toContainEqual(["revision", 7]);
   expect(captured.eqs[1]).toContainEqual(["revision", 7]);
+});
+
+it("the_session_list_is_bounded_and_newest_first", async () => {
+  const limits: number[] = [];
+  const orders: unknown[] = [];
+  const builder: Record<string, unknown> = {
+    eq: () => builder,
+    order: (...args: unknown[]) => {
+      orders.push(args);
+      return builder;
+    },
+    limit: (n: number) => {
+      limits.push(n);
+      return Promise.resolve({ data: [ROW], error: null });
+    },
+  };
+  vi.mocked(getSupabaseAdmin).mockReturnValue({
+    from: () => ({ select: () => builder }),
+  } as never);
+  const sessions = await listFormSessions("omera-user-1");
+  expect(sessions).toHaveLength(1);
+  expect(orders).toEqual([["updated_at", { ascending: false }]]);
+  expect(limits).toEqual([500]);
 });

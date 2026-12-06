@@ -105,6 +105,19 @@ describe("validateSubmittedAnswers", () => {
       validateSubmittedAnswers(SUBSET_DEFS, { full_name: true as never }),
     ).toThrow("INVALID_ANSWER_TYPE");
   });
+
+  it("an_answer_over_the_length_cap_is_rejected", () => {
+    expect(() =>
+      validateSubmittedAnswers(SUBSET_DEFS, {
+        full_name: "x".repeat(10_001),
+      }),
+    ).toThrow("VALUE_TOO_LONG");
+    expect(() =>
+      validateSubmittedAnswers(SUBSET_DEFS, {
+        full_name: "x".repeat(10_000),
+      }),
+    ).not.toThrow();
+  });
 });
 
 describe("validateAnswerPatch with issuer prefill", () => {
@@ -134,6 +147,21 @@ describe("validateAnswerPatch with issuer prefill", () => {
     expect(() =>
       validateAnswerPatch(PREFILLED_DEFS, { method: "" }),
     ).toThrow("MISSING_REQUIRED_VALUE");
+  });
+
+  it("an_answer_over_the_length_cap_is_rejected", () => {
+    expect(() =>
+      validateAnswerPatch(DEFS, {
+        full_name: "x".repeat(10_001),
+        permission: false,
+      }),
+    ).toThrow("VALUE_TOO_LONG");
+    expect(() =>
+      validateAnswerPatch(DEFS, {
+        full_name: "x".repeat(10_000),
+        permission: false,
+      }),
+    ).not.toThrow();
   });
 
   it("an_untouched_required_field_with_an_empty_initial_is_missing", () => {

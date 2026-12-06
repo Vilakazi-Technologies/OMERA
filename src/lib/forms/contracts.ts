@@ -106,6 +106,8 @@ export function parseStrictXavaniFields(
  * are allowed. Incremental saves must accept partial progress; required
  * completeness is enforced at export time by `validateAnswerPatch`.
  */
+export const MAX_ANSWER_LENGTH = 10_000;
+
 export function validateSubmittedAnswers(
   defs: CanonicalFieldDef[],
   answers: Record<string, FormAnswerValue>,
@@ -120,6 +122,7 @@ export function validateSubmittedAnswers(
       continue;
     }
     if (typeof value !== "string") throw new Error("INVALID_ANSWER_TYPE");
+    if (value.length > MAX_ANSWER_LENGTH) throw new Error("VALUE_TOO_LONG");
     if (
       def.kind === "choice" &&
       value !== "" &&
@@ -142,6 +145,10 @@ export function validateAnswerPatch(
   const byId = new Map(defs.map((def) => [def.id, def]));
   for (const id of Object.keys(answers)) {
     if (!byId.has(id)) throw new Error("UNKNOWN_ANSWER_ID");
+    const value = answers[id];
+    if (typeof value === "string" && value.length > MAX_ANSWER_LENGTH) {
+      throw new Error("VALUE_TOO_LONG");
+    }
   }
   for (const def of defs) {
     const hasOwn = Object.prototype.hasOwnProperty.call(answers, def.id);

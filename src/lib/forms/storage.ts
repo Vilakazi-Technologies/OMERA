@@ -140,6 +140,20 @@ export function isStorageFileTooLarge(error: unknown): boolean {
   );
 }
 
+export function isStorageAlreadyExists(error: unknown): boolean {
+  const detail = storageErrorDetail(error).toLowerCase();
+  const record =
+    error && typeof error === "object"
+      ? (error as { status?: unknown; statusCode?: unknown; code?: unknown })
+      : {};
+  const status = Number(record.status ?? record.statusCode);
+  return (
+    status === 409 ||
+    /already exists/.test(detail) ||
+    (typeof record.code === "string" && /already.?exists/i.test(record.code))
+  );
+}
+
 function isTransientStorageError(error: unknown): boolean {
   const detail = storageErrorDetail(error).toLowerCase();
   const record = error && typeof error === "object" ? (error as { status?: unknown; statusCode?: unknown }) : {};
@@ -173,6 +187,12 @@ export async function storeOriginal(
   let { error } = await bucket.upload(path, body, options);
   if (error && isTransientStorageError(error)) {
     ({ error } = await bucket.upload(path, body, options));
+  }
+  // The first attempt may have landed before its response was lost; the
+  // retry then reports the deterministic path as already existing. The
+  // path embeds a fresh session UUID, so that can only be our own write.
+  if (error && isStorageAlreadyExists(error)) {
+    return path;
   }
   if (error) {
     const detail = storageErrorDetail(error);

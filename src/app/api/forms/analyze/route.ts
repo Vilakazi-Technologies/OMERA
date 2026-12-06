@@ -3,7 +3,11 @@ import { NextResponse } from "next/server";
 import { ApiError, apiErrorResponse } from "@/lib/http/api-error";
 import { readBody } from "@/lib/http/read-body";
 import { requireRequestOrigin } from "@/lib/auth/request-origin";
-import { requireIdentity } from "@/lib/auth/require-identity";
+import {
+  isClerkUserId,
+  requireIdentity,
+} from "@/lib/auth/require-identity";
+import { SA_LANGUAGES } from "@/lib/languages";
 import { allowRequest } from "@/lib/limits/rate-limit";
 import { getSupabaseAdmin, isSupabaseConfigured } from "@/lib/supabase/admin";
 import { createFormSession } from "@/lib/db/form-sessions";
@@ -242,7 +246,12 @@ async function publishAnalyzedUpload(input: {
       { status: 201 },
     );
   } catch (error) {
-    await removeStoredObject(bucket, storagePath).catch(() => undefined);
+    await removeStoredObject(bucket, storagePath).catch((removeError) => {
+      console.error(
+        "[forms/analyze] ORPHAN_OBJECT_REMOVE_FAILED",
+        removeError instanceof Error ? removeError.name : "UnknownError",
+      );
+    });
     throw new ApiError(
       error instanceof ApiError ? error.code : "SESSION_CREATE_FAILED",
       error instanceof ApiError ? error.status : 502,
@@ -253,6 +262,9 @@ async function publishAnalyzedUpload(input: {
 export async function POST(request: Request) {
   try {
     const identity = await requireIdentity();
+    if (isClerkUserId(identity.userId)) {
+      throw new ApiError("SERVICE_UNAVAILABLE", 503);
+    }
     requireRequestOrigin(request);
     if (!allowRequest(`forms-analyze:${identity.userId}`, 10, 60_000)) {
       throw new ApiError("RATE_LIMITED", 429);
@@ -279,8 +291,13 @@ export async function POST(request: Request) {
     });
     if (!received) throw new ApiError("UNSUPPORTED_FORMAT", 415);
 
-    const languageId = (fields.get("languageId") ?? "eng").trim() || "eng";
-    const fileName =
+    const languageCandidate = ((fields.get("languageId") ?? "eng").trim() || "eng").slice(0, 32);
+    const languageId = SA_LANGUAGES.some(
+      (language) => language.id === languageCandidate,
+    )
+      ? languageCandidate
+      : "eng";
+    const fileName = (
       file.fileName ||
       (received.kind === "docx"
         ? "form.docx"
@@ -288,7 +305,8 @@ export async function POST(request: Request) {
           ? "form.doc"
           : received.kind === "xlsx"
             ? "form.xlsx"
-            : "form.pdf");
+            : "form.pdf")
+    ).slice(0, 200);
 
     if (received.kind !== "pdf" || !received.trustedPdf) {
       const prepared = await prepareTextForm({
