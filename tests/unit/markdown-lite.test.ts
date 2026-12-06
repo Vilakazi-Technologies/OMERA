@@ -49,6 +49,20 @@ describe("parseMarkdownLite inline runs", () => {
     }
   });
 
+  it("renders hrefs with whitespace, quotes or angle brackets as literal text", () => {
+    for (const input of [
+      '[t](https://x.co "t")',
+      "[t](https://x.co/a b)",
+      "[t](https://x.co/<script>)",
+      "[t](https://x.co/'q')",
+      '[t](https://x.co/"q")',
+    ]) {
+      const runs = paragraph(parseMarkdownLite(input)).runs;
+      expect(runs.every((r) => r.type === "text")).toBe(true);
+      expect(joined(runs)).toBe(input);
+    }
+  });
+
   it("treats raw HTML as plain text, never markup", () => {
     const blocks = parseMarkdownLite('<script>alert(1)</script> and <b>hi</b>');
     const runs = paragraph(blocks).runs;

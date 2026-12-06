@@ -23,6 +23,7 @@ export type Block =
   | { type: "table"; head: Run[][]; rows: Run[][][] };
 
 const SAFE_LINK = /^https?:\/\//i;
+const UNSAFE_HREF_CHARS = /[\s"'<>]/;
 const HEADING = /^(\#{1,6})\s+(.*)$/;
 const BULLET = /^\s*[-*]\s+(.*)$/;
 const ORDERED = /^\s*\d+[.)]\s+(.*)$/;
@@ -76,7 +77,7 @@ function parseInline(text: string): Run[] {
         if (closeParen > closeBracket + 2) {
           const label = text.slice(i + 1, closeBracket);
           const href = text.slice(closeBracket + 2, closeParen).trim();
-          if (SAFE_LINK.test(href)) {
+          if (SAFE_LINK.test(href) && !UNSAFE_HREF_CHARS.test(href)) {
             flush();
             runs.push({ type: "link", text: label, href });
           } else {
