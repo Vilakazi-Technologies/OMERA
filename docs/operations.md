@@ -26,8 +26,11 @@ open acceptance input.
 | Processor | Purpose | Data sent |
 | --- | --- | --- |
 | Xavani runtime | Chat replies, form label/prompt translation | Message text, field labels |
+| OpenRouter | Direct chat fallback when Xavani is unconfigured; vision form reading; speech transcription fallback | Message text, field labels, form page screenshots, audio bytes |
 | Lelapa voice service | Speech transcription | Audio bytes, language ID |
-| Supabase | Auth, conversations, form sessions, stored objects | Account, session, and document data |
+| Google Custom Search | Web research, only for current-facts questions | Search query (≤256 characters) |
+| Reddit PullPush mirror | Web research context, only for current-facts questions | Search query (≤256 characters) |
+| Supabase | Conversations, form sessions, stored objects | Account, session, and document data |
 
 Customer transcripts are kept outside runtime logs. Secret values
 (`*_API_KEY`, `*_SERVICE_ROLE_KEY`) never appear in user-facing text,

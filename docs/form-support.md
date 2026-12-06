@@ -9,12 +9,11 @@ chat as the success output, no automatic speech output.
 
 | Class | Path | Limits |
 |---|---|---|
-| AcroForm PDF with fillable fields | C10 codec inspect (`inspectPdfFields`) → Xavani labels/prompts (`extractFormFields`) → C10 fill (`fillPdfFields`) on export | ≤ 20 000 000 byte upload (20 MB, `FORM_PDF_FILE_LIMIT_MB=20` in `src/lib/forms/pdf-limits.ts`; Vercel may still 413 near 4.5 MB); ≤ **40 pages** for in-place fill; ≤ 100 fillable fields; approved font `assets/fonts/NotoSans-Regular.ttf`; export response ≤ 8 000 000 bytes |
-| Mixed / flat PDF (tender, RFP, RFQ, no AcroForm, or over 40 pages) | Text extract (first **80 pages**, 80 000 characters) → document briefing → field inference (heuristic + AI; vision only when text is sparse) → answers appendix on export | Missing AcroForm is not a failure. A valid unencrypted PDF always starts a session. If there are no fill-in questions, Omera still saves the file and briefing and asks for a form that needs completing (it does not invent identity questions). ≤ 100 inferred fields; download adds a **Completed answers** page |
-| XFA PDF | Codec inspect throws `UNSUPPORTED_XFA`; analyze falls back to questions inferred from the printed text → answers appendix on export | In-place fill of XFA widgets is still impossible, but the upload is **not** hard-rejected (no 422): the printed questions are asked and the download is the original plus a **Completed answers** page. The briefing message explains this (`XFA_FALLBACK_MESSAGE`) |
+| AcroForm PDF with fillable fields | C10 codec inspect (`inspectPdfFields`) → Xavani labels/prompts (`extractFormFields`) → C10 fill (`fillPdfFields`) on export | ≤ 20 000 000 byte upload (20 MB, `FORM_PDF_FILE_LIMIT_MB=20` in `src/lib/forms/pdf-limits.ts`; Vercel may still 413 near 4.5 MB); ≤ **40 pages** for in-place fill; ≤ 100 fillable fields; approved font `assets/fonts/NotoSans-Regular.ttf`; export response ≤ 24 000 000 bytes. Inspect keeps ≤ 250 fields for briefing/Q&A, but questions are capped at 100 |
+| Mixed / flat PDF (tender, RFP, RFQ, no AcroForm, or over 40 pages) | Text extract (first **80 pages**, 80 000 characters) → document briefing → field inference (heuristic + AI; vision only when text is sparse) → answers appendix on export | Missing AcroForm is not a failure. A valid unencrypted PDF starts a session unless storage upload or session creation fails. If there are no fill-in questions, Omera still saves the file and briefing and asks for a form that needs completing (it does not invent identity questions). ≤ 100 inferred fields; download adds a **Completed answers** page |
+| XFA PDF | Codec inspect throws `UNSUPPORTED_XFA`; analyze falls back to questions inferred from the printed text → answers appendix on export | In-place fill of XFA widgets is still impossible, but the upload is **not** hard-rejected (no 422): the printed questions are asked and the download is the original plus a **Completed answers** page. When printed questions are found, the briefing message explains this (`XFA_FALLBACK_MESSAGE`); when none are found, no XFA message is shown |
 | Word document (`.doc` / `.docx`) | Text path (`prepareTextForm` / `readOfficeText`: `.docx` via mammoth, `.doc` via word-extractor, printable-text fallback) → field inference from that text → completed DOCX on export | Same 20 MB upload limit. Export is a completed `.docx` (`buildCompletedDocx`); if that fails, export falls back to an answers-only PDF |
 | Excel spreadsheet (`.xlsx`) | Text path (`spreadsheetToText` via JSZip) → field inference; when sheet text yields no blanks, a header bridge asks one question per plausible header column → answers-only PDF on export | Same 20 MB upload limit. A spreadsheet original cannot be filled in place, so the download is a completed answers document on its own |
-| Owner flat templates (optional) | Approved fingerprint in `templates.ts` → rectangle overlay (gate G4) | Registry starts empty; unknown fingerprints are not used for inference |
 
 ### Signatures
 
@@ -123,7 +122,8 @@ and tells the user what they downloaded (appendix and answers-pdf notes).
   mixed forms that have both widget fields and printed blanks.
 - **`docx`**: a completed Word document for `.doc` / `.docx` uploads.
 - **`answers-pdf`**: a standalone completed-answers PDF, used for
-  spreadsheet uploads and as the fallback when DOCX export fails. The UI
+  spreadsheet uploads, as the fallback when DOCX export fails, and when the
+  flat answers-appendix export fails. The UI
   note says this download is a completed answers document on its own and the
   original form could not be filled in place.
 
@@ -201,8 +201,9 @@ All migrations in `supabase/migrations/`, in apply order:
 9. `20261116220000_ensure_form_bucket.sql` — creates the bucket row if missing (10 MB, PDF-only)
 10. `20261121120000_form_brief_and_20mb.sql` — ensures `brief_json`, bucket raised to 20 MB
 11. `20261205120000_allow_spreadsheet_bucket.sql` — bucket MIME allow-list: PDF + Word + Excel
+12. `20261206120000_quota_per_feature_daily.sql` — per-feature daily request quotas (`feature` column on `omera_request_counts`; chat and spreadsheet counters separate, reset at midnight UTC)
 
-Final bucket state after migration 11: 20 000 000 bytes; MIME types
+Final bucket state after migration 12: 20 000 000 bytes; MIME types
 `application/pdf`, `application/msword`,
 `application/vnd.openxmlformats-officedocument.wordprocessingml.document`,
 `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`.

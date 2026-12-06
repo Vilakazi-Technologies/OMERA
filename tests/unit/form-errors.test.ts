@@ -3,7 +3,7 @@ import {
   formErrorMessage,
   formUploadFailure,
   NO_FILL_IN_PLACES_MESSAGE,
-  scanNeedsVisionKeyMessage,
+  scanNeedsVisionMessage,
 } from "@/lib/forms/form-errors";
 
 it("never mentions AcroForm or fillable jargon", () => {
@@ -83,7 +83,7 @@ it("uses a human fallback without fillable jargon", () => {
 });
 
 it("describes a thin scan without naming any server configuration", () => {
-  const message = scanNeedsVisionKeyMessage();
+  const message = scanNeedsVisionMessage();
   expect(message).not.toMatch(/OPENROUTER_API_KEY|_API_KEY|env/i);
   expect(message).toMatch(/scan/i);
   expect(message).toMatch(/text layer|too thin/i);

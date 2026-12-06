@@ -5,7 +5,7 @@ import { FORM_PDF_FILE_LIMIT_MB } from "@/lib/forms/pdf-limits";
  * text layer is too thin, so suggest a clearer copy or the original PDF
  * instead of telling the person the file cannot be read.
  */
-export function scanNeedsVisionKeyMessage(): string {
+export function scanNeedsVisionMessage(): string {
   return "This is a scanned document and its text layer is too thin to read fully. Upload a clearer copy or the original PDF if you can. The briefing includes whatever text could be extracted, and any questions found there can still be answered.";
 }
 

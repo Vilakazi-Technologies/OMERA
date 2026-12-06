@@ -32,7 +32,7 @@ import { fallbackFormFields } from "@/lib/forms/field-labels";
 import {
   NO_FILL_IN_PLACES_MESSAGE,
   XFA_FALLBACK_MESSAGE,
-  scanNeedsVisionKeyMessage,
+  scanNeedsVisionMessage,
 } from "@/lib/forms/form-errors";
 import {
   classifyReceivedFile,
@@ -404,7 +404,7 @@ export async function POST(request: Request) {
       }),
     );
     const visionNote = extracted.visionKeyMissing
-      ? scanNeedsVisionKeyMessage()
+      ? scanNeedsVisionMessage()
       : "";
     if (visionNote) {
       brief = {

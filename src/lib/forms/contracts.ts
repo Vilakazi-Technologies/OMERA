@@ -100,14 +100,14 @@ export function parseStrictXavaniFields(
   return prompts;
 }
 
+export const MAX_ANSWER_LENGTH = 10_000;
+
 /**
  * Validate only the submitted subset of answers: unknown IDs, wrong value
  * types, and invalid choices are rejected, but missing required values
  * are allowed. Incremental saves must accept partial progress; required
  * completeness is enforced at export time by `validateAnswerPatch`.
  */
-export const MAX_ANSWER_LENGTH = 10_000;
-
 export function validateSubmittedAnswers(
   defs: CanonicalFieldDef[],
   answers: Record<string, FormAnswerValue>,
