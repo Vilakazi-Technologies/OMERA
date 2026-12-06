@@ -1,8 +1,13 @@
 import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import JSZip from "jszip";
 import { PDFDocument } from "pdf-lib";
 import { beforeEach, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, readFile: vi.fn(actual.readFile) };
+});
 vi.mock("@/lib/auth/require-identity", () => ({
   requireIdentity: vi.fn(),
 }));
@@ -17,7 +22,11 @@ import { requireIdentity } from "@/lib/auth/require-identity";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import { getFormSession, updateFormSession } from "@/lib/db/form-sessions";
 import type { FormSessionRecord } from "@/lib/db/form-sessions";
-import { GET } from "@/app/api/forms/sessions/[id]/export/route";
+import {
+  EXPORT_RESPONSE_LIMIT,
+  GET,
+} from "@/app/api/forms/sessions/[id]/export/route";
+import { FORM_PDF_FILE_LIMIT } from "@/lib/forms/pdf-limits";
 
 const SESSION_ID = "session-1";
 
@@ -281,4 +290,83 @@ it("an_incomplete_session_is_rejected_before_filling", async () => {
     "omera-user-1",
     { status: "review" },
   );
+});
+
+it("a_session_omitting_a_required_widget_falls_back_to_the_appendix", async () => {
+  const source = await fixturePdf();
+  const base = sessionFor(source, { full_name: "Thendo", method: "Email" });
+  // The user was never asked about the required `full_name` widget, so the
+  // stored session omits it entirely while the PDF still requires it.
+  const session: FormSessionRecord = { ...base, fields: [base.fields[1]] };
+  vi.mocked(getFormSession).mockResolvedValueOnce(session);
+  vi.mocked(getSupabaseAdmin).mockReturnValueOnce(downloadFor(source));
+  const response = await GET(getRequest(), params);
+  expect(response.status).toBe(200);
+  expect(response.headers.get("X-Form-Export-Mode")).toBe("appendix");
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  expect(new TextDecoder().decode(bytes.slice(0, 5))).toBe("%PDF-");
+  const filled = await PDFDocument.load(bytes);
+  expect(filled.getPageCount()).toBe(2);
+});
+
+it("a_flat_session_with_non_pdf_bytes_exports_an_answers_only_pdf", async () => {
+  const source = new TextEncoder().encode("plain text, not a pdf");
+  const flatSession = {
+    ...sessionFor(source, { full_name: "Thendo", method: "Email" }),
+    documentKind: "flat" as const,
+  };
+  vi.mocked(getFormSession).mockResolvedValueOnce(flatSession);
+  vi.mocked(getSupabaseAdmin).mockReturnValueOnce(downloadFor(source));
+  const response = await GET(getRequest(), params);
+  expect(response.status).toBe(200);
+  expect(response.headers.get("X-Form-Export-Mode")).toBe("answers-pdf");
+  expect(response.headers.get("Content-Type")).toBe("application/pdf");
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  expect(new TextDecoder().decode(bytes.slice(0, 5))).toBe("%PDF-");
+});
+
+it("the_export_response_limit_exceeds_the_upload_limit", () => {
+  expect(EXPORT_RESPONSE_LIMIT).toBeGreaterThan(FORM_PDF_FILE_LIMIT);
+});
+
+it("a_docx_export_does_not_require_the_appendix_font", async () => {
+  const mockedReadFile = vi.mocked(readFile);
+  const delegate = mockedReadFile.getMockImplementation();
+  mockedReadFile.mockImplementation((async (...args: unknown[]) => {
+    if (String(args[0]).includes("NotoSans")) {
+      throw new Error("ENOENT font");
+    }
+    return (delegate as (...a: unknown[]) => unknown)(...args);
+  }) as never);
+  try {
+    const source = await buildXlsxBytes();
+    const docxSession = {
+      ...sessionFor(source, { full_name: "Thendo", method: "Email" }),
+      fileName: "letter.docx",
+      storagePath: "omera-user-1/session-1/letter.docx",
+      documentKind: "flat" as const,
+    };
+    vi.mocked(getFormSession).mockResolvedValueOnce(docxSession);
+    vi.mocked(getSupabaseAdmin).mockReturnValueOnce(downloadFor(source));
+    const response = await GET(getRequest(), params);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("X-Form-Export-Mode")).toBe("docx");
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    expect(bytes.slice(0, 2)).toEqual(new Uint8Array([0x50, 0x4b]));
+  } finally {
+    if (delegate) mockedReadFile.mockImplementation(delegate as never);
+  }
+});
+
+it("a_failed_completed_status_write_still_returns_the_download", async () => {
+  const source = await fixturePdf();
+  vi.mocked(getFormSession).mockResolvedValueOnce(
+    sessionFor(source, { full_name: "Thendo", method: "Email" }),
+  );
+  vi.mocked(getSupabaseAdmin).mockReturnValueOnce(downloadFor(source));
+  vi.mocked(updateFormSession).mockRejectedValueOnce(new Error("DB_DOWN"));
+  const response = await GET(getRequest(), params);
+  expect(response.status).toBe(200);
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  expect(new TextDecoder().decode(bytes.slice(0, 5))).toBe("%PDF-");
 });

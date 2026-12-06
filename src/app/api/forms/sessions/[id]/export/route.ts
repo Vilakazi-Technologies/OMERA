@@ -20,6 +20,7 @@ import {
   validateAnswerPatch,
   type CanonicalFieldDef,
 } from "@/lib/forms/contracts";
+import { FORM_PDF_FILE_LIMIT } from "@/lib/forms/pdf-limits";
 import { FORMS_BUCKET } from "@/lib/forms/storage";
 
 export const maxDuration = 60;
@@ -32,7 +33,7 @@ const APPROVED_FONT_PATH = join(
   "fonts",
   "NotoSans-Regular.ttf",
 );
-const EXPORT_RESPONSE_LIMIT = 8000000;
+export const EXPORT_RESPONSE_LIMIT = FORM_PDF_FILE_LIMIT + 4_000_000;
 
 const FILL_ERRORS = new Set([
   "REQUIRED_FIELD",
@@ -117,7 +118,15 @@ export async function GET(_req: Request, { params }: Params) {
       );
     }
 
-    const fontBytes = new Uint8Array(await readFile(APPROVED_FONT_PATH));
+    // Lazy: the DOCX branch never needs the appendix font, so a missing
+    // font file must not brick a Word export that would otherwise succeed.
+    let fontBytesCache: Promise<Uint8Array> | undefined;
+    const getFontBytes = () => {
+      fontBytesCache ??= readFile(APPROVED_FONT_PATH).then(
+        (bytes) => new Uint8Array(bytes),
+      );
+      return fontBytesCache;
+    };
     const received = classifyReceivedFile({
       fileName: session.fileName,
       contentType: "",
@@ -138,7 +147,11 @@ export async function GET(_req: Request, { params }: Params) {
       // A spreadsheet original cannot take the Word path, and the flat
       // appendix path expects PDF bytes. Export the answers as their
       // own PDF — same honesty as a flat PDF, from stored-byte class only.
-      filled = await buildAnswersOnlyPdf(session.fields, answers, fontBytes);
+      filled = await buildAnswersOnlyPdf(
+        session.fields,
+        answers,
+        await getFontBytes(),
+      );
       exportMode = "answers-pdf";
     } else if (word) {
       try {
@@ -156,17 +169,34 @@ export async function GET(_req: Request, { params }: Params) {
           "[forms/export] DOCX_EXPORT_FAILED",
           error instanceof Error ? error.name : "UnknownError",
         );
-        filled = await buildAnswersOnlyPdf(session.fields, answers, fontBytes);
+        filled = await buildAnswersOnlyPdf(
+          session.fields,
+          answers,
+          await getFontBytes(),
+        );
         exportMode = "answers-pdf";
       }
     } else if (session.documentKind === "flat") {
-      filled = await appendAnswersSummaryPdf(
-        original,
-        session.fields,
-        answers,
-        fontBytes,
-      );
-      exportMode = "appendix";
+      try {
+        filled = await appendAnswersSummaryPdf(
+          original,
+          session.fields,
+          answers,
+          await getFontBytes(),
+        );
+        exportMode = "appendix";
+      } catch (error) {
+        console.error(
+          "[forms/export] APPENDIX_EXPORT_FAILED",
+          error instanceof Error ? error.name : "UnknownError",
+        );
+        filled = await buildAnswersOnlyPdf(
+          session.fields,
+          answers,
+          await getFontBytes(),
+        );
+        exportMode = "answers-pdf";
+      }
     } else {
       // Hybrid forms: analyze merges printed-text fields (slug ids like
       // `field_1_name_of_bidder`) into acroform sessions. Those ids are not
@@ -191,6 +221,7 @@ export async function GET(_req: Request, { params }: Params) {
       );
       const hybrid = widgetFields.length > 0 && printedFields.length > 0;
       try {
+        const fontBytes = await getFontBytes();
         if (hybrid) {
           const widgetAnswers: Record<string, string | boolean> = {};
           for (const field of widgetFields) {
@@ -217,6 +248,7 @@ export async function GET(_req: Request, { params }: Params) {
             ? fillError.message
             : "EXPORT_FAILED";
         if (
+          code === "REQUIRED_FIELD" ||
           code === "NO_FILLABLE_FIELDS" ||
           code === "PDF_PAGE_LIMIT" ||
           code === "PDF_FIELD_LIMIT" ||
@@ -227,7 +259,7 @@ export async function GET(_req: Request, { params }: Params) {
             original,
             session.fields,
             answers,
-            fontBytes,
+            await getFontBytes(),
           );
           exportMode = "appendix";
         } else {
@@ -246,7 +278,14 @@ export async function GET(_req: Request, { params }: Params) {
       throw new ApiError("EXPORT_TOO_LARGE", 502);
     }
 
-    await updateFormSession(id, identity.userId, { status: "completed" });
+    try {
+      await updateFormSession(id, identity.userId, { status: "completed" });
+    } catch (error) {
+      console.error(
+        "[forms/export] COMPLETED_STATUS_UPDATE_FAILED",
+        error instanceof Error ? error.name : "UnknownError",
+      );
+    }
 
     return new NextResponse(Buffer.from(filled), {
       status: 200,
