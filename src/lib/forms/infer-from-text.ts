@@ -168,6 +168,10 @@ const VALUE_LIKE_CELL = /^-?[\d\s.,R$%()-]+$/;
  * 2+-space text keeps them only where the separator runs survive.
  * Flat-PDF extracts arrive single-space-joined with empty cells gone
  * (see the PDF limitation test), so they never reach here as cells.
+ * Accepted limitation: cell text containing a literal "|" splits wrongly
+ * (spreadsheetToText joins raw cell text unescaped, quotes included);
+ * such a row becomes width-mismatched and is skipped while the table
+ * resumes at the next good row.
  */
 function splitTableCells(rawLine: string): string[] | null {
   const line = rawLine.replace(/\u00a0/g, " ");
@@ -243,48 +247,83 @@ export function inferFieldsFromExtractedText(text: string): StoredFormField[] {
   const fields: StoredFormField[] = [];
   const lines = text.split(/\r?\n/);
   // Column labels of the table block currently being read, if any.
-  // A table is a header row plus consecutive same-width rows; any other
-  // line ends the block.
+  // A table is a header row plus same-width rows. Blank lines and
+  // width-mismatched (>=3-cell) rows retain the header; prose and
+  // <3-cell lines end the block.
   let tableHeader: string[] | null = null;
+
+  // A header cell may itself carry a labeled blank ("Full name: ______")
+  // or a colon label; keep that question instead of swallowing the line.
+  const mineHeaderCells = (headerCells: string[], rawLine: string): void => {
+    for (const cell of headerCells) {
+      if (!FILL_BLANK_RUN.test(cell) && !/:\s*$/.test(cell.trim())) continue;
+      for (const item of labelsFromLine(collapseFillLeaders(cell.trim()))) {
+        if (fields.length >= SCAN_CAP) break;
+        pushField(fields, seen, item.label, item.kind, rawLine.trim());
+      }
+    }
+  };
 
   for (let index = 0; index < lines.length; index += 1) {
     if (fields.length >= SCAN_CAP) break;
 
+    // Blank lines carry no information: skip without ending the table.
+    if (!lines[index]!.trim()) continue;
+
     // Table pass on the RAW line: collapseFillLeaders would erase the
     // very gaps that separate cells, so this must run before it.
     const cells = splitTableCells(lines[index]!);
-    if (cells && tableHeader && cells.length === tableHeader.length) {
-      const trimmedCells = cells.map((cell) => cell.replace(/\s+/g, " ").trim());
-      const firstFilled = trimmedCells.find((cell) => cell) ?? "";
-      const firstHuman = firstFilled ? humanQuestionLabel(firstFilled) : null;
-      const rowLabel =
-        firstHuman && isPlausibleFieldLabel(firstHuman) ? firstHuman : null;
-      for (let column = 0; column < trimmedCells.length; column += 1) {
-        if (trimmedCells[column] || fields.length >= SCAN_CAP) continue;
-        const header = tableHeader[column];
-        if (!header) continue;
-        const label = rowLabel ? `${rowLabel} — ${header}` : header;
-        // Forced: the header/empty-cell detection above is the gate, and
-        // isAnswerOrAttachItem would drop plain columns like Qty or Date.
-        pushField(fields, seen, label, kindFromLabel(label), lines[index]!.trim(), true);
-      }
-      continue;
-    }
-    const headerLabels = cells ? tableHeaderLabels(cells) : null;
-    if (cells && headerLabels && !SKIP_LINE.test(collapseFillLeaders(lines[index]!.trim()))) {
-      tableHeader = headerLabels;
-      // A header cell may itself carry a labeled blank ("Full name: ______")
-      // or a colon label; keep that question instead of swallowing the line.
-      for (const cell of cells) {
-        if (!FILL_BLANK_RUN.test(cell) && !/:\s*$/.test(cell.trim())) continue;
-        for (const item of labelsFromLine(collapseFillLeaders(cell.trim()))) {
-          if (fields.length >= SCAN_CAP) break;
-          pushField(fields, seen, item.label, item.kind, lines[index]!.trim());
+    if (cells && cells.length >= 3) {
+      const headerLabels = tableHeaderLabels(cells);
+      const allFilled = cells.every((cell) => cell.trim());
+      const notSkipLine = !SKIP_LINE.test(collapseFillLeaders(lines[index]!.trim()));
+      const currentHeader: string[] | null = tableHeader;
+      if (currentHeader) {
+        // Stacked-table restart (same width): an all-filled header-like row
+        // that differs from the current header ends this table and starts
+        // the next. Rows with empty cells can never trigger this. Tradeoff
+        // (pinned in tests): a fully-filled text data row also restarts.
+        // Scoped to the current width so a width-mismatched bad row retains
+        // the header instead of restarting under its own cells.
+        if (
+          headerLabels &&
+          allFilled &&
+          notSkipLine &&
+          cells.length === currentHeader.length &&
+          headerLabels.join("\u0000") !== currentHeader.join("\u0000")
+        ) {
+          tableHeader = headerLabels;
+          mineHeaderCells(cells, lines[index]!);
+          continue;
         }
+        if (cells.length === currentHeader.length) {
+          const trimmedCells = cells.map((cell) => cell.replace(/\s+/g, " ").trim());
+          const firstFilled = trimmedCells.find((cell) => cell) ?? "";
+          const firstHuman = firstFilled ? humanQuestionLabel(firstFilled) : null;
+          const rowLabel =
+            firstHuman && isPlausibleFieldLabel(firstHuman) ? firstHuman : null;
+          for (let column = 0; column < trimmedCells.length; column += 1) {
+            if (trimmedCells[column] || fields.length >= SCAN_CAP) continue;
+            const header = currentHeader[column];
+            if (!header) continue;
+            const label = rowLabel ? `${rowLabel} — ${header}` : header;
+            // Forced: the header/empty-cell detection above is the gate, and
+            // isAnswerOrAttachItem would drop plain columns like Qty or Date.
+            pushField(fields, seen, label, kindFromLabel(label), lines[index]!.trim(), true);
+          }
+          continue;
+        }
+        // Width mismatch on a >=3-cell line: retain the header and fall
+        // through to the normal per-line heuristics for this line only.
+      } else if (headerLabels && notSkipLine) {
+        tableHeader = headerLabels;
+        mineHeaderCells(cells, lines[index]!);
+        continue;
       }
-      continue;
+    } else {
+      // Prose or too few cells: the table block ends here.
+      tableHeader = null;
     }
-    tableHeader = null;
 
     const raw = lines[index]!.replace(/\u00a0/g, " ").trim();
     if (raw.length < 3) continue;

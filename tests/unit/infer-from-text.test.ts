@@ -353,6 +353,89 @@ it("finds signature blanks on the line after a spaced colon-label line", () => {
   expect(fields.find((field) => field.label === "Signature")?.kind).toBe("signature");
 });
 
+it("restarts the table when a second header follows the first table's rows", () => {
+  const fields = inferFieldsFromExtractedText(
+    [
+      "Item | Qty | Amount",
+      "Widget |  | 5",
+      "Name | Date | Signature",
+      "Thing |  | ",
+    ].join("\n"),
+  );
+  const labels = fields.map((field) => field.label);
+  expect(labels).toContain("Widget — Qty");
+  // The second table's empties are labelled under the SECOND header, not the first.
+  expect(labels).toContain("Thing — Date");
+  expect(labels).toContain("Thing — Signature");
+  expect(labels).not.toContain("Thing — Qty");
+  expect(labels).not.toContain("Thing — Amount");
+});
+
+it("pins the stacked-table tradeoff: a fully-filled text row restarts the header", () => {
+  // Deliberate limitation: an all-filled, all-text data row is indistinguishable
+  // from a stacked table's header, so it restarts the header. That is preferred
+  // over silently labelling the second table's empties under the first header.
+  const fields = inferFieldsFromExtractedText(
+    [
+      "Item | Qty | Amount",
+      "Alice | Smith | Johannesburg",
+      "Widget |  | ",
+    ].join("\n"),
+  );
+  const labels = fields.map((field) => field.label);
+  expect(labels).toContain("Widget — Smith");
+  expect(labels).toContain("Widget — Johannesburg");
+  expect(labels).not.toContain("Widget — Qty");
+});
+
+it("keeps producing table fields after a bad-width row between good rows", () => {
+  const fields = inferFieldsFromExtractedText(
+    [
+      "Item | Qty | Unit price | Amount",
+      "Widget |  |  | ",
+      "Bad | row | with | extra | pipes",
+      "Thing | 2 |  | ",
+    ].join("\n"),
+  );
+  const labels = fields.map((field) => field.label);
+  expect(labels).toEqual(
+    expect.arrayContaining([
+      "Widget — Qty",
+      "Widget — Unit price",
+      "Widget — Amount",
+      "Thing — Unit price",
+      "Thing — Amount",
+    ]),
+  );
+});
+
+it("still finds a data row after a blank line under the header", () => {
+  const fields = inferFieldsFromExtractedText(
+    ["Item | Qty | Unit price | Amount", "", "Widget |  |  | "].join("\n"),
+  );
+  expect(fields.map((field) => field.label)).toEqual(
+    expect.arrayContaining(["Widget — Qty", "Widget — Unit price", "Widget — Amount"]),
+  );
+});
+
+it("pins trailing-pipe behavior: the 5-wide row is skipped, the next good row resumes", () => {
+  // Pinned: a trailing pipe makes the row 5 cells wide, so it is skipped for
+  // table purposes (no field for the spurious extra empty cell) while the
+  // header is retained and the following good row still produces fields.
+  const fields = inferFieldsFromExtractedText(
+    [
+      "Item | Qty | Unit price | Amount",
+      "Widget | 3 | R 10.00 | R 30.00 |",
+      "Thing |  |  | ",
+    ].join("\n"),
+  );
+  const labels = fields.map((field) => field.label);
+  expect(labels.some((label) => label.includes("Widget"))).toBe(false);
+  expect(labels).toEqual(
+    expect.arrayContaining(["Thing — Qty", "Thing — Unit price", "Thing — Amount"]),
+  );
+});
+
 it("documents that a flat-PDF table extract loses empty cells (probe limitation)", async () => {
   // Probe (2026-12-06): pdf-lib cells at x=40/200/300/450 extract via unpdf as
   // "Item Qty Unit price Amount\nWidget\nGadget 3 R 10.00 R 30.00\nThing 2" —
