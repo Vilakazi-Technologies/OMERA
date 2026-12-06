@@ -271,6 +271,91 @@ it("reads a long tender pack: spaced blanks, yes/no, and late SBD returnables", 
   expect(fields.find((field) => field.label === "Bidder name")?.prompt).toMatch(/Bidder name/i);
 });
 
+it("asks for empty cells under pipe-table column headers", () => {
+  const fields = inferFieldsFromExtractedText(
+    [
+      "Item | Qty | Unit price | Amount",
+      "Widget |  |  | ",
+      "Gadget | 3 | R 10.00 | R 30.00",
+      "Thing | 2 |  | ",
+    ].join("\n"),
+  );
+  const labels = fields.map((field) => field.label);
+  expect(labels).toEqual(
+    expect.arrayContaining([
+      "Widget — Qty",
+      "Widget — Unit price",
+      "Widget — Amount",
+      "Thing — Unit price",
+      "Thing — Amount",
+    ]),
+  );
+  // Filled cells and the filled row produce no table questions.
+  expect(labels).not.toContain("Widget — Item");
+  expect(labels).not.toContain("Thing — Qty");
+  expect(labels.some((label) => label.includes("Gadget"))).toBe(false);
+});
+
+it("produces no table fields when every pipe-table cell is filled", () => {
+  const fields = inferFieldsFromExtractedText(
+    [
+      "Item | Qty | Unit price | Amount",
+      "Gadget | 3 | R 10.00 | R 30.00",
+      "Widget | 1 | R 5.00 | R 5.00",
+    ].join("\n"),
+  );
+  expect(fields.map((field) => field.label)).toEqual([]);
+});
+
+it("labels an empty pipe-table cell by its column when the row has no text label", () => {
+  const fields = inferFieldsFromExtractedText(
+    ["Item | Qty | Unit price | Amount", " | 2 |  | R 5.00"].join("\n"),
+  );
+  const labels = fields.map((field) => field.label);
+  expect(labels).toContain("Unit price");
+  expect(labels).not.toContain("Qty");
+});
+
+it("asks for a trailing empty cell in a multi-space-separated table", () => {
+  const fields = inferFieldsFromExtractedText(
+    [
+      ["Item", "Qty", "Unit price", "Amount"].join("    "),
+      ["Widget", "3", "R 10.00", ""].join("    "),
+      ["Gadget", "2", "R 5.00", "R 10.00"].join("    "),
+    ].join("\n"),
+  );
+  const labels = fields.map((field) => field.label);
+  expect(labels).toContain("Widget — Amount");
+  expect(labels.some((label) => label.includes("Gadget"))).toBe(false);
+});
+
+it("documents that a flat-PDF table extract loses empty cells (probe limitation)", async () => {
+  // Probe (2026-12-06): pdf-lib cells at x=40/200/300/450 extract via unpdf as
+  // "Item Qty Unit price Amount\nWidget\nGadget 3 R 10.00 R 30.00\nThing 2" —
+  // single-space joins, and empty cells leave no trace, so no table fields can
+  // be recovered from that string without layout reconstruction in pdf-text.ts.
+  const pdf = await PDFDocument.create();
+  const page = pdf.addPage([612, 792]);
+  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  const draw = (text: string, x: number, y: number) =>
+    page.drawText(text, { x, y, size: 12, font });
+  draw("Item", 40, 700);
+  draw("Qty", 200, 700);
+  draw("Unit price", 300, 700);
+  draw("Amount", 450, 700);
+  draw("Widget", 40, 670);
+  draw("Gadget", 40, 640);
+  draw("3", 200, 640);
+  draw("R 10.00", 300, 640);
+  draw("R 30.00", 450, 640);
+  draw("Thing", 40, 610);
+  draw("2", 200, 610);
+  const text = await extractTextFromPdf(Buffer.from(await pdf.save()));
+  expect(text).toBe("Item Qty Unit price Amount\nWidget\nGadget 3 R 10.00 R 30.00\nThing 2");
+  const fields = inferFieldsFromExtractedText(text);
+  expect(fields.map((field) => field.label).some((label) => label.includes("—"))).toBe(false);
+});
+
 it("reads a generated flat PDF and lists the blanks", async () => {
   const pdf = await PDFDocument.create();
   const page = pdf.addPage();

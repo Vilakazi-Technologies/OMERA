@@ -6,6 +6,7 @@ import {
   FILL_BLANK_RUN,
   humanQuestionLabel,
   isAnswerOrAttachItem,
+  isPlausibleFieldLabel,
 } from "@/lib/forms/fill-item-filter";
 import { FORM_MAX_INFERRED_FIELDS } from "@/lib/forms/pdf-limits";
 
@@ -157,6 +158,46 @@ function labelsFromLine(line: string): {
   return found;
 }
 
+/** Digits/currency only — a cell like this is a value, never a column header. */
+const VALUE_LIKE_CELL = /^-?[\d\s.,R$%()-]+$/;
+
+/**
+ * Cells of a spreadsheet-like line, from the RAW line before
+ * collapseFillLeaders destroys the gaps. Pipe-joined text (the
+ * spreadsheetToText format) and tab-joined text keep empty cells;
+ * 2+-space text keeps them only where the separator runs survive.
+ * Flat-PDF extracts arrive single-space-joined with empty cells gone
+ * (see the PDF limitation test), so they never reach here as cells.
+ */
+function splitTableCells(rawLine: string): string[] | null {
+  const line = rawLine.replace(/\u00a0/g, " ");
+  if (line.includes("|")) return line.split("|");
+  if (line.includes("\t")) return line.split("\t");
+  if (/[ \t]{2,}/.test(line)) return line.replace(/^[ \t]+/, "").split(/[ \t]{2,}/);
+  return null;
+}
+
+/** Column labels for a header row, or null when the row is not a plausible header. */
+function tableHeaderLabels(cells: string[]): string[] | null {
+  if (cells.length < 3) return null;
+  const labels: string[] = [];
+  let plausibleCount = 0;
+  for (const cell of cells) {
+    const trimmed = cell.replace(/\s+/g, " ").trim();
+    if (!trimmed) {
+      labels.push("");
+      continue;
+    }
+    if (VALUE_LIKE_CELL.test(trimmed)) return null;
+    const human = humanQuestionLabel(trimmed);
+    if (human && (isPlausibleFieldLabel(trimmed) || isPlausibleFieldLabel(human))) {
+      plausibleCount += 1;
+    }
+    labels.push(human ?? trimmed);
+  }
+  return plausibleCount >= 2 ? labels : null;
+}
+
 function fitFieldBudget(fields: StoredFormField[]): StoredFormField[] {
   if (fields.length <= MAX_HEURISTIC_FIELDS) return fields;
   const returnables: StoredFormField[] = [];
@@ -191,9 +232,50 @@ export function inferFieldsFromExtractedText(text: string): StoredFormField[] {
   const seen = new Set<string>();
   const fields: StoredFormField[] = [];
   const lines = text.split(/\r?\n/);
+  // Column labels of the table block currently being read, if any.
+  // A table is a header row plus consecutive same-width rows; any other
+  // line ends the block.
+  let tableHeader: string[] | null = null;
 
   for (let index = 0; index < lines.length; index += 1) {
     if (fields.length >= SCAN_CAP) break;
+
+    // Table pass on the RAW line: collapseFillLeaders would erase the
+    // very gaps that separate cells, so this must run before it.
+    const cells = splitTableCells(lines[index]!);
+    if (cells && tableHeader && cells.length === tableHeader.length) {
+      const trimmedCells = cells.map((cell) => cell.replace(/\s+/g, " ").trim());
+      const firstFilled = trimmedCells.find((cell) => cell) ?? "";
+      const firstHuman = firstFilled ? humanQuestionLabel(firstFilled) : null;
+      const rowLabel =
+        firstHuman && isPlausibleFieldLabel(firstHuman) ? firstHuman : null;
+      for (let column = 0; column < trimmedCells.length; column += 1) {
+        if (trimmedCells[column] || fields.length >= SCAN_CAP) continue;
+        const header = tableHeader[column];
+        if (!header) continue;
+        const label = rowLabel ? `${rowLabel} — ${header}` : header;
+        // Forced: the header/empty-cell detection above is the gate, and
+        // isAnswerOrAttachItem would drop plain columns like Qty or Date.
+        pushField(fields, seen, label, kindFromLabel(label), lines[index]!.trim(), true);
+      }
+      continue;
+    }
+    const headerLabels = cells ? tableHeaderLabels(cells) : null;
+    if (cells && headerLabels && !SKIP_LINE.test(collapseFillLeaders(lines[index]!.trim()))) {
+      tableHeader = headerLabels;
+      // A header cell may itself carry a labeled blank ("Full name: ______");
+      // keep that question instead of swallowing the whole line.
+      for (const cell of cells) {
+        if (!FILL_BLANK_RUN.test(cell)) continue;
+        for (const item of labelsFromLine(collapseFillLeaders(cell.trim()))) {
+          if (fields.length >= SCAN_CAP) break;
+          pushField(fields, seen, item.label, item.kind, lines[index]!.trim());
+        }
+      }
+      continue;
+    }
+    tableHeader = null;
+
     const raw = lines[index]!.replace(/\u00a0/g, " ").trim();
     if (raw.length < 3) continue;
     const line = collapseFillLeaders(raw);
