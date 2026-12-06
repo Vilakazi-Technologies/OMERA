@@ -195,6 +195,27 @@ describe("chat page stream lifecycle", () => {
       .closest("[aria-live]");
     expect(liveRegion).not.toBeNull();
     expect(liveRegion).toHaveAttribute("aria-live", "polite");
+
+    // Starting a new send clears the live-region announcement while the
+    // next reply is still in flight.
+    let resolveHeld!: (value: Response) => void;
+    installFetchRouter(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveHeld = resolve;
+        }) as Promise<Response>,
+    );
+    await sendDraft("Follow-up question.");
+    await waitFor(() => {
+      expect(chatFetchCalls()).toHaveLength(1);
+    });
+    const heldRegion = document.querySelector('[aria-live="polite"]');
+    expect(heldRegion).not.toBeNull();
+    expect(heldRegion?.textContent).toBe("");
+    resolveHeld({
+      ok: true,
+      body: tokenStream(["Second answer"]),
+    } as Response);
   });
 
   it("a_failed_draft_banner_clears_when_switching_conversations", async () => {
@@ -562,6 +583,10 @@ describe("new-chat creation guards", () => {
     });
     fireEvent.click(chip);
     expect(chip).toBeDisabled();
+    // The composer must also be disabled during the creation window:
+    // otherwise Enter submits into a no-op send and the composer clears
+    // the typed message, losing it silently with no failedDraft banner.
+    expect(screen.getByRole("textbox")).toBeDisabled();
     fireEvent.click(chip);
 
     resolvers.forEach((resolve) => resolve("conv-created"));

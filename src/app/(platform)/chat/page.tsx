@@ -629,7 +629,7 @@ function ChatPageContent() {
       <div className="shrink-0">
         <ChatComposer
           onSend={sendMessage}
-          disabled={streaming}
+          disabled={streaming || sending}
           chatModelId={chatModelId}
           onChatModelChange={persistChatModel}
           textareaRef={composerRef}
