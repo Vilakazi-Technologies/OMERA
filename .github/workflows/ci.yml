@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Dummy, non-secret values. These exist only so `next build` can render
+# pages that read public env vars at build time; no real keys are used.
+# The Clerk publishable key is constructed at runtime by a step in each
+# job that needs it (computing pk_test_ + base64url("dummy.clerk.accounts.dev$")),
+# so no valid-format key string is ever written in this file.
+env:
+  CLERK_SECRET_KEY: "sk_test_dummy"
+  NEXT_PUBLIC_SUPABASE_URL: "https://example.supabase.co"
+  NEXT_PUBLIC_SUPABASE_ANON_KEY: "dummy"
+  SUPABASE_URL: "https://example.supabase.co"
+  SUPABASE_SERVICE_ROLE_KEY: "dummy"
+  APP_ORIGIN: "https://example.com"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Set dummy Clerk publishable key
+        run: |
+          echo "NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_test_$(printf 'dummy.clerk.accounts.dev$' | base64 | tr '+/' '-_' | tr -d '=')" >> "$GITHUB_ENV"
+      - run: npm run test
+
+  typecheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Set dummy Clerk publishable key
+        run: |
+          echo "NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_test_$(printf 'dummy.clerk.accounts.dev$' | base64 | tr '+/' '-_' | tr -d '=')" >> "$GITHUB_ENV"
+      - run: npm run build

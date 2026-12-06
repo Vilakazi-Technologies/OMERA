@@ -2,6 +2,7 @@ import { defineConfig } from "@playwright/test";
 
 export default defineConfig({
   testDir: "./tests/e2e",
+  globalSetup: "./tests/e2e/global-setup.ts",
   outputDir: "test-results/",
   reporter: [["list"], ["html", { outputFolder: "playwright-report/", open: "never" }]],
   workers: 1,
@@ -16,11 +17,30 @@ export default defineConfig({
   projects: [
     {
       name: "chromium-desktop",
-      use: { browserName: "chromium", viewport: { width: 1280, height: 800 } },
+      use: {
+        browserName: "chromium",
+        viewport: { width: 1280, height: 800 },
+        // Fake media devices so voice specs can record without hardware.
+        launchOptions: {
+          args: [
+            "--use-fake-device-for-media-stream",
+            "--use-fake-ui-for-media-stream",
+          ],
+        },
+      },
     },
     {
       name: "chromium-mobile",
-      use: { browserName: "chromium", viewport: { width: 390, height: 844 } },
+      use: {
+        browserName: "chromium",
+        viewport: { width: 390, height: 844 },
+        launchOptions: {
+          args: [
+            "--use-fake-device-for-media-stream",
+            "--use-fake-ui-for-media-stream",
+          ],
+        },
+      },
     },
     {
       name: "firefox-desktop",

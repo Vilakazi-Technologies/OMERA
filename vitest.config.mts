@@ -27,6 +27,8 @@ export default defineConfig({
         "src/lib/forms/pdf-text.ts",
         "src/lib/forms/answers.ts",
         "src/lib/forms/pdf-fields.ts",
+        "src/lib/health/status.ts",
+        "src/lib/forms/storage.ts",
       ],
       thresholds: { perFile: true, statements: 80, branches: 80, functions: 80, lines: 80 },
     },

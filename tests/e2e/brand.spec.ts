@@ -6,11 +6,12 @@ import { expect, test } from "@playwright/test";
  * BLOCKED until the Playwright binaries exist: written but not run
  * here, so no pass is claimed.
  */
+// "Xavani" is intentionally not forbidden: "Omera · Xavani" chat branding
+// is deliberate public branding (landing demo), not leaked internals.
 const INTERNAL_NAMES = [
   "OpenAI",
   "ChatGPT",
   "gpt-4o",
-  "Xavani",
   "Lelapa",
   "Vulavula",
   "Whisper",

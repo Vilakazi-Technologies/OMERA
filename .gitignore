@@ -14,6 +14,7 @@
 /coverage
 /test-results/
 /playwright-report/
+/tests/e2e/fixtures/g4-acroform.pdf
 /validation/private/
 /validation/runs/
 
