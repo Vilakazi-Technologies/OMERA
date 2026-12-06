@@ -85,10 +85,19 @@ Until the 20 MB migration is applied on production Supabase
 - Files over 20 000 000 bytes (413 `FILE_TOO_LARGE`); multipart bodies over
   20 400 000 bytes (413 `REQUEST_TOO_LARGE`). A non-JSON 413 from the platform
   (Vercel caps request bodies near 4.5 MB) is shown as `FILE_TOO_LARGE`.
-- Malformed PDFs and bad PDF magic bytes (422). Passworded PDFs are
-  `ENCRYPTED_PDF`. Long packs without AcroForm are inferred, not rejected.
-  A valid document with no blanks still gets a briefing and is not treated
-  as `UNREADABLE_DOCUMENT` or `STORAGE_UPLOAD_FAILED`.
+- Malformed PDFs are not rejected with 422 `MALFORMED_PDF` at analyze. Bad
+  magic bytes that are not recognisable as a PDF, Word document, or
+  spreadsheet by name, MIME type, or header are `UNSUPPORTED_FORMAT` (415,
+  above). A `.pdf`-named upload whose bytes do not start with `%PDF-`
+  (`trustedPdf: false`) takes the printable-text path instead: tiny or thin
+  text creates a 201 briefing session with no inferred fields. When the
+  `%PDF-` magic passes but text extraction then fails (other than an
+  encrypted PDF, which is 422 `ENCRYPTED_PDF`), analyze substitutes an empty
+  document and the inspect failure (`MALFORMED_PDF` / `INVALID_PDF`) falls
+  back to inference — still a 201 briefing session, not a hard rejection.
+  Long packs without AcroForm are inferred, not rejected. A valid document
+  with no blanks still gets a briefing and is not treated as
+  `UNREADABLE_DOCUMENT` or `STORAGE_UPLOAD_FAILED`.
 - Text that exceeds an approved rectangle (422, `VALUE_TOO_LONG`); choices
   outside the stored options (400/422, `INVALID_CHOICE`); missing required
   values (400/422, `MISSING_REQUIRED_VALUE` / `REQUIRED_FIELD`).
