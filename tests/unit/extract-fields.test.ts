@@ -79,6 +79,32 @@ it("translated_prompts_keep_the_canonical_field_names", async () => {
   );
 });
 
+it("downgrades_a_choice_with_no_options_to_a_text_field", async () => {
+  vi.mocked(completeConfiguredJson).mockImplementationOnce(
+    async (_system, _input, parse) =>
+      parse({
+        fields: [
+          { id: "method", label: "Contact method", prompt: "How should we contact you?" },
+        ],
+      } as never),
+  );
+  const fields = await extractFormFields(
+    [
+      {
+        id: "method",
+        kind: "choice",
+        required: true,
+        initialValue: "",
+        options: [],
+      },
+    ],
+    { languageId: "eng" },
+  );
+  const field = fields.find((row) => row.id === "method");
+  expect(field?.kind).toBe("text");
+  expect(field?.options).toBeUndefined();
+});
+
 it("uses_humanized_fallback_when_ai_is_unavailable", async () => {
   vi.mocked(completeConfiguredJson)
     .mockRejectedValueOnce(new Error("CHAT_UNAVAILABLE"))

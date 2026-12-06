@@ -9,7 +9,11 @@ import {
   getFormSession,
   updateFormSession,
 } from "@/lib/db/form-sessions";
-import { fillPdfFields, inspectPdfFields } from "@/lib/forms/pdf-fields";
+import {
+  fillPdfFields,
+  inspectPdfFields,
+  type PdfFieldInfo,
+} from "@/lib/forms/pdf-fields";
 import {
   appendAnswersSummaryPdf,
   buildAnswersOnlyPdf,
@@ -210,14 +214,25 @@ export async function GET(_req: Request, { params }: Params) {
       // original: widget fields fill in place, printed fields go on an
       // appended answers page. On inspect failure the id set stays empty,
       // so this falls through to the existing fill-and-fallback behavior.
-      let widgetIds = new Set<string>();
+      // Optionless choice widgets are not fillable either: analyze stores
+      // them as free-text questions, so their answers belong on the
+      // appendix even though the id is a real widget id.
+      let inspectedFields: PdfFieldInfo[] = [];
+      let inspectOk = false;
       try {
-        widgetIds = new Set(
-          (await inspectPdfFields(original)).map((field) => field.id),
-        );
+        inspectedFields = await inspectPdfFields(original);
+        inspectOk = true;
       } catch {
-        widgetIds = new Set<string>();
+        inspectedFields = [];
       }
+      const widgetIds = new Set(
+        inspectedFields
+          .filter(
+            (field) =>
+              !(field.kind === "choice" && !field.options?.length),
+          )
+          .map((field) => field.id),
+      );
       const widgetFields = session.fields.filter((field) =>
         widgetIds.has(field.id),
       );
@@ -227,7 +242,20 @@ export async function GET(_req: Request, { params }: Params) {
       const hybrid = widgetFields.length > 0 && printedFields.length > 0;
       try {
         const fontBytes = await getFontBytes();
-        if (hybrid) {
+        if (
+          inspectOk &&
+          widgetFields.length === 0 &&
+          printedFields.length > 0 &&
+          session.documentKind === "acroform"
+        ) {
+          filled = await appendAnswersSummaryPdf(
+            original,
+            session.fields,
+            answers,
+            fontBytes,
+          );
+          exportMode = "appendix";
+        } else if (hybrid) {
           const widgetAnswers: Record<string, string | boolean> = {};
           for (const field of widgetFields) {
             if (Object.prototype.hasOwnProperty.call(answers, field.id)) {

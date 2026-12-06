@@ -62,6 +62,21 @@ async function prefillFixturePdf(
   return pdf.save();
 }
 
+async function emptyOptionsPdf(
+  options: { withTextField?: boolean } = {},
+): Promise<Uint8Array> {
+  const pdf = await PDFDocument.create();
+  const page = pdf.addPage([600, 800]);
+  const form = pdf.getForm();
+  if (options.withTextField) {
+    const name = form.createTextField("full_name");
+    name.addToPage(page, { x: 40, y: 700, width: 350, height: 24 });
+  }
+  const method = form.createDropdown("method");
+  method.addToPage(page, { x: 40, y: 600, width: 200, height: 24 });
+  return pdf.save();
+}
+
 function sessionWithFields(
   bytes: Uint8Array,
   fields: StoredFormField[],
@@ -511,4 +526,66 @@ it("a_required_untouched_field_with_an_empty_initial_is_rejected", async () => {
   expect(await response.json()).toStrictEqual({
     error: "MISSING_REQUIRED_VALUE",
   });
+});
+
+it("a_dropdown_with_no_options_exports_via_the_answers_appendix", async () => {
+  const source = await emptyOptionsPdf();
+  const session = sessionWithFields(source, [
+    {
+      id: "method",
+      label: "Contact method",
+      type: "text",
+      required: false,
+      prompt: "How should we contact you?",
+      kind: "text",
+      initialValue: "",
+      value: "Carrier pigeon",
+    },
+  ]);
+  vi.mocked(getFormSession).mockResolvedValueOnce(session);
+  vi.mocked(getSupabaseAdmin).mockReturnValueOnce(downloadFor(source));
+  const response = await GET(getRequest(), params);
+  expect(response.status).toBe(200);
+  expect(["hybrid", "appendix"]).toContain(
+    response.headers.get("X-Form-Export-Mode"),
+  );
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  expect(new TextDecoder().decode(bytes.slice(0, 5))).toBe("%PDF-");
+  const filled = await PDFDocument.load(bytes);
+  expect(filled.getPageCount()).toBe(2);
+});
+
+it("an_optionless_dropdown_with_other_widgets_exports_hybrid", async () => {
+  const source = await emptyOptionsPdf({ withTextField: true });
+  const session = sessionWithFields(source, [
+    {
+      id: "full_name",
+      label: "Full name",
+      type: "text",
+      required: false,
+      prompt: "What is your full name?",
+      kind: "text",
+      initialValue: "",
+      value: "Thendo",
+    },
+    {
+      id: "method",
+      label: "Contact method",
+      type: "text",
+      required: false,
+      prompt: "How should we contact you?",
+      kind: "text",
+      initialValue: "",
+      value: "Carrier pigeon",
+    },
+  ]);
+  vi.mocked(getFormSession).mockResolvedValueOnce(session);
+  vi.mocked(getSupabaseAdmin).mockReturnValueOnce(downloadFor(source));
+  const response = await GET(getRequest(), params);
+  expect(response.status).toBe(200);
+  expect(response.headers.get("X-Form-Export-Mode")).toBe("hybrid");
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  const filled = await PDFDocument.load(bytes);
+  expect(filled.getForm().getTextField("full_name").getText()).toBe("Thendo");
+  expect(filled.getPageCount()).toBe(2);
 });

@@ -23,6 +23,14 @@ it("copies_issuer_prefill_into_the_stored_field", () => {
   expect(fields[1].initialValue).toBe(true);
 });
 
+it("downgrades_a_choice_with_no_options_to_a_text_field", () => {
+  const fields = fallbackFormFields([
+    { id: "method", kind: "choice", required: true, initialValue: "", options: [] },
+  ]);
+  expect(fields[0].kind).toBe("text");
+  expect(fields[0].options).toBeUndefined();
+});
+
 it("prefers_widget_tooltips_over_field_ids", () => {
   const fields = fallbackFormFields([
     {

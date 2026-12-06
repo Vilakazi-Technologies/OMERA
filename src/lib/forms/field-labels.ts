@@ -29,8 +29,11 @@ export function fallbackFormFields(
       type: "text" as const,
       required: field.required,
       prompt,
-      kind: field.kind,
-      ...(field.options ? { options: field.options } : {}),
+      // An optionless choice can never accept an answer (every non-empty
+      // value is INVALID_CHOICE), so ask it as a free-text question.
+      kind:
+        field.kind === "choice" && !field.options?.length ? "text" : field.kind,
+      ...(field.options?.length ? { options: field.options } : {}),
       ...(field.initialValue !== undefined
         ? { initialValue: field.initialValue }
         : {}),
