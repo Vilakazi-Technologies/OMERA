@@ -208,7 +208,7 @@ function tableHeaderLabels(cells: string[]): string[] | null {
     }
     labels.push(human ?? trimmed);
   }
-  if (nonEmptyCount > 0 && colonTerminatedCount * 2 >= nonEmptyCount) return null;
+  if (nonEmptyCount > 0 && colonTerminatedCount * 2 > nonEmptyCount) return null;
   return plausibleCount >= 2 ? labels : null;
 }
 

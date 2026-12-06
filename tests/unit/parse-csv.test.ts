@@ -127,6 +127,29 @@ describe("parseCsvNumber", () => {
   it("reads a $ prefix with comma thousands and dot decimals", () => {
     expect(parseCsvNumber("$1,234.56")).toBe(1234.56);
   });
+
+  it("returns null for degenerate number-like strings", () => {
+    const nullCases = ["()", "%", "R", "-", "(123", "12,5%%", "9".repeat(400)];
+    for (const value of nullCases) {
+      expect(parseCsvNumber(value), value.slice(0, 20)).toBeNull();
+    }
+  });
+
+  it("reads euro and pound prefixes in both decimal styles", () => {
+    expect(parseCsvNumber("€1.234,56")).toBe(1234.56);
+    expect(parseCsvNumber("£1,234.56")).toBe(1234.56);
+  });
+});
+
+describe("detectCsvDelimiter with leading blank lines", () => {
+  it("skips leading blank lines", () => {
+    expect(detectCsvDelimiter("\n\na;b")).toBe(";");
+  });
+
+  it("skips whitespace-only first lines", () => {
+    expect(detectCsvDelimiter("   \n\na;b")).toBe(";");
+    expect(detectCsvDelimiter("  \n  \na;b")).toBe(";");
+  });
 });
 
 describe("buildSpreadsheetCharts with comma decimals", () => {

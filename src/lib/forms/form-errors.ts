@@ -39,7 +39,7 @@ export function formErrorMessage(code: string | undefined, fallback: string): st
     case "ENCRYPTED_PDF":
       return "This PDF is password-protected. Remove the password in your PDF app (unlock it), then upload the unlocked copy.";
     case "UNSUPPORTED_XFA":
-      return "This PDF uses a special form format we cannot complete yet. Export it as a regular PDF from Adobe or your browser, then upload that file.";
+      return XFA_FALLBACK_MESSAGE;
     case "FORM_INFERENCE_FAILED":
     case "CHAT_UNAVAILABLE":
       return "Omera could not read this form right now (the AI is busy). Wait a moment and try again.";

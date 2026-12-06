@@ -338,6 +338,19 @@ it("asks spaced colon labels on one line instead of swallowing them as a table h
   );
 });
 
+it("registers a 2-of-4 colon header, mines its colon cells, and asks table empties", () => {
+  const fields = inferFieldsFromExtractedText(
+    ["Item | Qty: | Amount: | Note", "Widget |  |  | "].join("\n"),
+  );
+  const labels = fields.map((field) => field.label);
+  // Colon cells on the header line are mined as their own questions…
+  expect(labels).toEqual(expect.arrayContaining(["Qty", "Amount"]));
+  // …and the header still registers, so empty data cells are asked per column.
+  expect(labels).toEqual(
+    expect.arrayContaining(["Widget — Qty", "Widget — Amount", "Widget — Note"]),
+  );
+});
+
 it("finds signature blanks on the line after a spaced colon-label line", () => {
   // Regression: the colon-label line became a bogus header, so the
   // signature line was consumed as a fully-filled data row — [] came back.

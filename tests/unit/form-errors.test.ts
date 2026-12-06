@@ -49,6 +49,13 @@ it("keeps scan, password, size, AI, storage, and sign-in as distinct copy", () =
   expect(signIn).toMatch(/sign in/i);
 });
 
+it("aligns XFA copy with the questions-and-answers fallback", () => {
+  const message = formErrorMessage("UNSUPPORTED_XFA", "fallback");
+  expect(message).toMatch(/cannot fill in place/i);
+  expect(message).toMatch(/answers pages/i);
+  expect(message).not.toMatch(/Export it as a regular PDF/i);
+});
+
 it("maps HTML platform failures to a real code instead of the old combined fallback", () => {
   expect(formUploadFailure(413, {}).code).toBe("FILE_TOO_LARGE");
   expect(formUploadFailure(504, {}).code).toBe("ANALYZE_TIMEOUT");
