@@ -9,7 +9,7 @@ import {
   getFormSession,
   updateFormSession,
 } from "@/lib/db/form-sessions";
-import { fillPdfFields } from "@/lib/forms/pdf-fields";
+import { fillPdfFields, inspectPdfFields } from "@/lib/forms/pdf-fields";
 import {
   appendAnswersSummaryPdf,
   buildAnswersOnlyPdf,
@@ -126,7 +126,12 @@ export async function GET(_req: Request, { params }: Params) {
     const word = received?.kind === "doc" || received?.kind === "docx";
     const spreadsheet = received?.kind === "xlsx";
     let filled: Uint8Array;
-    let exportMode: "acroform" | "appendix" | "docx" | "answers-pdf" = "acroform";
+    let exportMode:
+      | "acroform"
+      | "appendix"
+      | "hybrid"
+      | "docx"
+      | "answers-pdf" = "acroform";
     let contentType = "application/pdf";
     let downloadName = safeFileName(session.fileName, "pdf");
     if (spreadsheet) {
@@ -163,8 +168,49 @@ export async function GET(_req: Request, { params }: Params) {
       );
       exportMode = "appendix";
     } else {
+      // Hybrid forms: analyze merges printed-text fields (slug ids like
+      // `field_1_name_of_bidder`) into acroform sessions. Those ids are not
+      // AcroForm fields, so filling with all answers throws UNKNOWN_FIELD
+      // and the session could never download. Partition by inspecting the
+      // original: widget fields fill in place, printed fields go on an
+      // appended answers page. On inspect failure the id set stays empty,
+      // so this falls through to the existing fill-and-fallback behavior.
+      let widgetIds = new Set<string>();
       try {
-        filled = await fillPdfFields(original, answers, fontBytes);
+        widgetIds = new Set(
+          (await inspectPdfFields(original)).map((field) => field.id),
+        );
+      } catch {
+        widgetIds = new Set<string>();
+      }
+      const widgetFields = session.fields.filter((field) =>
+        widgetIds.has(field.id),
+      );
+      const printedFields = session.fields.filter(
+        (field) => !widgetIds.has(field.id),
+      );
+      const hybrid = widgetFields.length > 0 && printedFields.length > 0;
+      try {
+        if (hybrid) {
+          const widgetAnswers: Record<string, string | boolean> = {};
+          for (const field of widgetFields) {
+            widgetAnswers[field.id] = answers[field.id];
+          }
+          const filledWidgets = await fillPdfFields(
+            original,
+            widgetAnswers,
+            fontBytes,
+          );
+          filled = await appendAnswersSummaryPdf(
+            filledWidgets,
+            printedFields,
+            answers,
+            fontBytes,
+          );
+          exportMode = "hybrid";
+        } else {
+          filled = await fillPdfFields(original, answers, fontBytes);
+        }
       } catch (fillError) {
         const code =
           fillError instanceof Error && FILL_ERRORS.has(fillError.message)
@@ -174,6 +220,7 @@ export async function GET(_req: Request, { params }: Params) {
           code === "NO_FILLABLE_FIELDS" ||
           code === "PDF_PAGE_LIMIT" ||
           code === "PDF_FIELD_LIMIT" ||
+          code === "UNKNOWN_FIELD" ||
           code === "EXPORT_FAILED"
         ) {
           filled = await appendAnswersSummaryPdf(

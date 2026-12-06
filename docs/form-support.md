@@ -108,6 +108,10 @@ and tells the user what they downloaded (appendix and answers-pdf notes).
   Used for `documentKind: flat` (including XFA fallbacks) and as a fallback
   when in-place fill cannot run. The UI note says the completed PDF includes
   the original pages plus a "Completed answers" page at the end.
+- **`hybrid`**: AcroForm fields filled in place in the original PDF, with
+  printed-text answers (slug ids inferred from extracted text, which are not
+  AcroForm fields) listed on an appended **Completed answers** page. Used for
+  mixed forms that have both widget fields and printed blanks.
 - **`docx`**: a completed Word document for `.doc` / `.docx` uploads.
 - **`answers-pdf`**: a standalone completed-answers PDF, used for
   spreadsheet uploads and as the fallback when DOCX export fails. The UI

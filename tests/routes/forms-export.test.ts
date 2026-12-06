@@ -123,6 +123,7 @@ it("a_completed_session_returns_a_pdf", async () => {
   const response = await GET(getRequest(), params);
   expect(response.status).toBe(200);
   expect(response.headers.get("Content-Type")).toBe("application/pdf");
+  expect(response.headers.get("X-Form-Export-Mode")).toBe("acroform");
   expect(response.headers.get("Cache-Control")).toBe("private, no-store");
   const disposition = response.headers.get("Content-Disposition") ?? "";
   expect(disposition).toContain("attachment");
@@ -210,6 +211,37 @@ it("a_flat_session_appends_an_answers_page", async () => {
   const bytes = new Uint8Array(await response.arrayBuffer());
   const filled = await PDFDocument.load(bytes);
   expect(filled.getPageCount()).toBe(2);
+});
+
+it("a_hybrid_session_fills_widget_fields_and_appends_printed_answers", async () => {
+  const source = await fixturePdf();
+  const base = sessionFor(source, { full_name: "Thendo", method: "Email" });
+  const hybridSession: FormSessionRecord = {
+    ...base,
+    fields: [
+      base.fields[0],
+      {
+        id: "field_1_name_of_bidder",
+        label: "Name of bidder",
+        type: "text",
+        required: false,
+        prompt: "What should I enter for Name of bidder?",
+        kind: "text",
+        value: "Acme Bidder (Pty) Ltd",
+      },
+    ],
+    documentKind: "acroform",
+  };
+  vi.mocked(getFormSession).mockResolvedValueOnce(hybridSession);
+  vi.mocked(getSupabaseAdmin).mockReturnValueOnce(downloadFor(source));
+  const response = await GET(getRequest(), params);
+  expect(response.status).toBe(200);
+  expect(response.headers.get("Content-Type")).toBe("application/pdf");
+  expect(response.headers.get("X-Form-Export-Mode")).toBe("hybrid");
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  const filled = await PDFDocument.load(bytes);
+  expect(filled.getForm().getTextField("full_name").getText()).toBe("Thendo");
+  expect(filled.getPageCount()).toBeGreaterThan(1);
 });
 
 it("an_xlsx_session_exports_an_answers_only_pdf", async () => {
