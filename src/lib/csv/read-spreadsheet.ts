@@ -27,10 +27,11 @@ import { FORM_PDF_TEXT_CHAR_BUDGET } from "@/lib/forms/pdf-limits";
  * read (workbook, rels, shared strings, first sheet) are totalled and
  * capped — by default 32 MB, overridable via options.maxDecompressedBytes.
  * The budget is enforced from JSZip's uncompressedSize metadata before
- * each entry is materialized where that metadata is available, throwing
- * Error("SPREADSHEET_TOO_LARGE") instead of decompressing unboundedly.
- * Declared uncompressed sizes are trusted for the pre-check; patched
- * headers fail closed via JSZip size-mismatch.
+ * each entry is materialized where that metadata is available, and again
+ * on the actual decompressed bytes while each entry streams in through
+ * JSZip's internalStream — so a forged declared size cannot smuggle an
+ * oversized entry past the cap. Both paths throw
+ * Error("SPREADSHEET_TOO_LARGE").
  *
  * JSZip only offers an async unzip API, so these readers return promises.
  * Throws Error("EMPTY_SPREADSHEET") when there is no worksheet, no sheet
@@ -55,10 +56,48 @@ const NAMED_ENTITIES: Record<string, string> = {
 };
 
 function decodeXmlEntities(text: string): string {
-  const withoutCdata = text.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1");
+  // CDATA spans are verbatim text: lift them out behind placeholders so
+  // the entity pass below cannot decode "&amp;" that was literal CDATA
+  // content, then restore them untouched.
+  const cdataSpans: string[] = [];
+  const protectedText = text.replace(
+    /<!\[CDATA\[([\s\S]*?)\]\]>/g,
+    (_match: string, inner: string) => {
+      const token = `\u0000${cdataSpans.length}\u0000`;
+      cdataSpans.push(inner);
+      return token;
+    },
+  );
+  // Pre-combine adjacent surrogate-pair numeric refs (hex or decimal)
+  // into the single code point they encode; lone surrogates fall through
+  // to the main pass and become U+FFFD there.
+  const combinedText = protectedText.replace(
+    /&#(?:x([0-9a-fA-F]+)|(\d+));&#(?:x([0-9a-fA-F]+)|(\d+));/g,
+    (
+      match: string,
+      hexHi: string | undefined,
+      decHi: string | undefined,
+      hexLo: string | undefined,
+      decLo: string | undefined,
+    ) => {
+      const hi =
+        hexHi !== undefined
+          ? Number.parseInt(hexHi, 16)
+          : Number.parseInt(decHi ?? "", 10);
+      const lo =
+        hexLo !== undefined
+          ? Number.parseInt(hexLo, 16)
+          : Number.parseInt(decLo ?? "", 10);
+      if (hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff) {
+        const codePoint = 0x10000 + ((hi - 0xd800) << 10) + (lo - 0xdc00);
+        return `&#${codePoint};`;
+      }
+      return match;
+    },
+  );
   // Single pass: replacements are never rescanned, so "&#38;quot;"
   // decodes to the literal "&quot;" instead of double-decoding to '"'.
-  return withoutCdata.replace(
+  const decoded = combinedText.replace(
     /&#x([0-9a-fA-F]+);|&#(\d+);|&(quot|apos|lt|gt|amp);/g,
     (
       _match: string,
@@ -82,21 +121,54 @@ function decodeXmlEntities(text: string): string {
       return String.fromCodePoint(codePoint);
     },
   );
+  if (cdataSpans.length === 0) return decoded;
+  return decoded.replace(
+    /\u0000(\d+)\u0000/g,
+    (_match: string, index: string) =>
+      cdataSpans[Number(index)] ?? _match,
+  );
 }
 
 function attrValue(attrs: string, name: string): string | null {
+  // Anchor at the start of the attribute list or after whitespace so a
+  // name that is merely the tail of another attribute (the "t" of
+  // ct="s") is never matched.
   const pattern = new RegExp(
-    `${name.replace(":", "\\:")}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`,
+    `(?:^|\\s)${name.replace(":", "\\:")}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`,
   );
   const match = pattern.exec(attrs);
   if (!match) return null;
   return match[1] ?? match[2] ?? null;
 }
 
+/**
+ * Cheap tag-balance guard run before the lazy regex extraction below:
+ * an unterminated <row>/<c>/<si> makes those regexes scan quadratically,
+ * so unbalanced input is rejected in one linear pass instead. Counts
+ * every opening tag against closing tags plus self-closing tags.
+ */
+function assertBalancedTags(xml: string, tag: string): void {
+  const openings =
+    xml.match(new RegExp(`<${tag}(?=[\\s/>])[^>]*>`, "g")) ?? [];
+  const selfClosing = openings.filter((open) =>
+    open.endsWith("/>"),
+  ).length;
+  const closings =
+    xml.match(new RegExp(`</${tag}\\s*>`, "g")) ?? [];
+  if (openings.length > closings.length + selfClosing) {
+    throw new Error("MALFORMED_SPREADSHEET");
+  }
+}
+
 /** Concatenates every <t> run inside an XML fragment (rich-text safe). */
 function textRuns(fragment: string): string {
+  // Phonetic guides (<rPh>) carry their own <t> runs; they are not part
+  // of the cell text and must not be concatenated into it.
+  const withoutPhonetic = fragment
+    .replace(/<rPh\b[^>]*\/>/g, "")
+    .replace(/<rPh\b[^>]*>([\s\S]*?)<\/rPh>/g, "");
   let out = "";
-  for (const match of fragment.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g)) {
+  for (const match of withoutPhonetic.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g)) {
     out += decodeXmlEntities(match[1]);
   }
   return out;
@@ -104,6 +176,7 @@ function textRuns(fragment: string): string {
 
 function parseSharedStrings(xml: string | null): string[] {
   if (!xml) return [];
+  assertBalancedTags(xml, "si");
   const strings: string[] = [];
   for (const match of xml.matchAll(
     /<si\b[^>]*(?:\/>|>([\s\S]*?)<\/si>)/g,
@@ -151,6 +224,8 @@ function cellValue(
 }
 
 function parseSheetRows(xml: string, sharedStrings: string[]): string[][] {
+  assertBalancedTags(xml, "row");
+  assertBalancedTags(xml, "c");
   const dataMatch = /<sheetData\b[^>]*>([\s\S]*?)<\/sheetData>/.exec(xml);
   if (!dataMatch) return [];
   const rows: string[][] = [];
@@ -193,12 +268,27 @@ function makeBudget(options?: ReadSpreadsheetOptions): DecompressionBudget {
   return { limit, used: 0 };
 }
 
+type ZipEntryStream = {
+  on(event: "data", callback: (chunk: string) => void): ZipEntryStream;
+  on(event: "end", callback: () => void): ZipEntryStream;
+  on(event: "error", callback: (error: Error) => void): ZipEntryStream;
+  resume(): ZipEntryStream;
+  pause(): ZipEntryStream;
+};
+
 /**
  * Reads one zip entry as text under the decompression budget.
  * Verified against jszip 3.10.2: after loadAsync each file entry carries
- * `_data.uncompressedSize` (not exposed in JSZip's public types), so the
- * budget is enforced BEFORE the entry is materialized. If that metadata
- * is ever unavailable, falls back to checking length right after the read.
+ * `_data.uncompressedSize` (not exposed in JSZip's public types), so an
+ * honest-but-huge entry is rejected BEFORE it is materialized. Declared
+ * sizes can lie, though, so the entry is then consumed through JSZip's
+ * `internalStream("string")` (present at runtime on every JSZipObject,
+ * absent from the public types) and the budget is re-enforced on the
+ * actual decompressed bytes as each chunk arrives: crossing the budget
+ * pauses the stream, drops further chunks, and rejects with
+ * SPREADSHEET_TOO_LARGE — ahead of JSZip's own end-of-stream size
+ * mismatch error for forged headers. If `internalStream` is ever
+ * unavailable, falls back to checking length right after async().
  */
 async function readEntryText(
   entry: JSZip.JSZipObject,
@@ -207,19 +297,64 @@ async function readEntryText(
   const knownSize = (
     entry as unknown as { _data?: { uncompressedSize?: unknown } }
   )._data?.uncompressedSize;
-  if (typeof knownSize === "number" && Number.isFinite(knownSize)) {
-    if (budget.used + knownSize > budget.limit) {
-      throw new Error("SPREADSHEET_TOO_LARGE");
-    }
-    budget.used += knownSize;
-    return entry.async("string");
-  }
-  const text = await entry.async("string");
-  budget.used += text.length;
-  if (budget.used > budget.limit) {
+  const hasKnownSize =
+    typeof knownSize === "number" && Number.isFinite(knownSize);
+  if (hasKnownSize && budget.used + knownSize > budget.limit) {
     throw new Error("SPREADSHEET_TOO_LARGE");
   }
-  return text;
+
+  const internalStream = (
+    entry as unknown as {
+      internalStream?: (type: string) => ZipEntryStream;
+    }
+  ).internalStream;
+  if (typeof internalStream !== "function") {
+    const text = await entry.async("string");
+    budget.used += hasKnownSize
+      ? knownSize
+      : new TextEncoder().encode(text).byteLength;
+    if (budget.used > budget.limit) {
+      throw new Error("SPREADSHEET_TOO_LARGE");
+    }
+    return text;
+  }
+
+  return new Promise<string>((resolve, reject) => {
+    let settled = false;
+    let entryBytes = 0;
+    const chunks: string[] = [];
+    const encoder = new TextEncoder();
+    const stream = internalStream.call(entry, "string");
+    stream
+      .on("data", (chunk: string) => {
+        if (settled) return;
+        entryBytes += encoder.encode(chunk).byteLength;
+        if (budget.used + entryBytes > budget.limit) {
+          settled = true;
+          try {
+            stream.pause();
+          } catch {
+            // Pausing is best-effort; the settled flag already stops
+            // accumulation and the rejection below is authoritative.
+          }
+          reject(new Error("SPREADSHEET_TOO_LARGE"));
+          return;
+        }
+        chunks.push(chunk);
+      })
+      .on("error", (error: Error) => {
+        if (settled) return;
+        settled = true;
+        reject(error);
+      })
+      .on("end", () => {
+        if (settled) return;
+        settled = true;
+        budget.used += entryBytes;
+        resolve(chunks.join(""));
+      });
+    stream.resume();
+  });
 }
 
 /**

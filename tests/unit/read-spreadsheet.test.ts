@@ -42,6 +42,56 @@ async function buildWorkbook(opts: {
   return zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
 }
 
+/**
+ * Patches the uncompressed-size fields (local header + central directory)
+ * of one entry down to 10 bytes while leaving the real data untouched, so
+ * a reader that only trusts declared sizes is fooled but a streaming
+ * reader counts the actual decompressed bytes.
+ */
+function forgeSheetUncompressedSize(
+  source: Uint8Array,
+  sheetTarget: string,
+  forgedSize = 10,
+): Uint8Array {
+  const bytes = new Uint8Array(source);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const entryName = `xl/${sheetTarget}`;
+  const signatureAt = (offset: number) =>
+    view.getUint32(offset, true);
+
+  // End of central directory: search backwards for PK\x05\x06.
+  let eocd = -1;
+  for (let i = bytes.length - 22; i >= 0; i -= 1) {
+    if (signatureAt(i) === 0x06054b50) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) throw new Error("no end of central directory");
+  let central = view.getUint32(eocd + 16, true);
+
+  for (;;) {
+    if (signatureAt(central) !== 0x02014b50) break;
+    const nameLen = view.getUint16(central + 28, true);
+    const extraLen = view.getUint16(central + 30, true);
+    const commentLen = view.getUint16(central + 32, true);
+    const name = new TextDecoder().decode(
+      bytes.subarray(central + 46, central + 46 + nameLen),
+    );
+    if (name === entryName) {
+      view.setUint32(central + 24, forgedSize, true);
+      const local = view.getUint32(central + 42, true);
+      if (signatureAt(local) !== 0x04034b50) {
+        throw new Error("local header signature mismatch");
+      }
+      view.setUint32(local + 22, forgedSize, true);
+      return bytes;
+    }
+    central += 46 + nameLen + extraLen + commentLen;
+  }
+  throw new Error(`entry not found: ${entryName}`);
+}
+
 const SHARED = `<?xml version="1.0" encoding="UTF-8"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="6" uniqueCount="6">` +
   `<si><t>Qty</t></si>` +
   `<si><t>Unit price</t></si>` +
@@ -163,6 +213,119 @@ describe("readSpreadsheetTable", () => {
       ["&amp;", "3"],
       ["AB", "#DIV/0!"],
     ]);
+  });
+
+  it("strips phonetic rPh runs from shared and inline strings", async () => {
+    const shared =
+      `<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+      `<si><r><t>Main</t></r><rPh sb="1" ea="3"><t>PHONETIC</t></rPh></si>` +
+      `</sst>`;
+    const bytes = await buildWorkbook({
+      sharedStringsXml: shared,
+      sheetRowsXml:
+        `<row r="1"><c r="A1" t="inlineStr"><is><t>Word</t></is></c>` +
+        `<c r="B1" t="inlineStr"><is><t>Note</t></is></c></row>` +
+        `<row r="2"><c r="A2" t="s"><v>0</v></c>` +
+        `<c r="B2" t="inlineStr"><is><r><t>Keep</t></r><rPh sb="1" ea="2"><t>DROP</t></rPh></is></c></row>`,
+    });
+    const table = await readSpreadsheetTable(bytes);
+    expect(table.rows).toEqual([["Main", "Keep"]]);
+  });
+
+  it("keeps CDATA content verbatim without decoding its entities", async () => {
+    const shared =
+      `<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+      `<si><t><![CDATA[A &amp; B &#65;]]></t></si>` +
+      `<si><t>Fish &amp; Chips</t></si>` +
+      `</sst>`;
+    const bytes = await buildWorkbook({
+      sharedStringsXml: shared,
+      sheetRowsXml:
+        `<row r="1"><c r="A1" t="inlineStr"><is><t>Item</t></is></c></row>` +
+        `<row r="2"><c r="A2" t="s"><v>0</v></c></row>` +
+        `<row r="3"><c r="A3" t="s"><v>1</v></c></row>`,
+    });
+    const table = await readSpreadsheetTable(bytes);
+    expect(table.rows).toEqual([["A &amp; B &#65;"], ["Fish & Chips"]]);
+  });
+
+  it("decodes adjacent surrogate-pair numeric refs into one code point", async () => {
+    const shared =
+      `<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+      `<si><t>&#xD83D;&#xDE00;</t></si>` +
+      `<si><t>&#55357;&#56832;</t></si>` +
+      `<si><t>lone &#xD83D; ref</t></si>` +
+      `</sst>`;
+    const bytes = await buildWorkbook({
+      sharedStringsXml: shared,
+      sheetRowsXml:
+        `<row r="1"><c r="A1" t="inlineStr"><is><t>Item</t></is></c></row>` +
+        `<row r="2"><c r="A2" t="s"><v>0</v></c></row>` +
+        `<row r="3"><c r="A3" t="s"><v>1</v></c></row>` +
+        `<row r="4"><c r="A4" t="s"><v>2</v></c></row>`,
+    });
+    const table = await readSpreadsheetTable(bytes);
+    expect(table.rows).toEqual([
+      ["\u{1F600}"],
+      ["\u{1F600}"],
+      ["lone \uFFFD ref"],
+    ]);
+  });
+
+  it("does not match a ct attribute tail as the cell type attribute", async () => {
+    const shared =
+      `<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+      `<si><t>Shared</t></si>` +
+      `</sst>`;
+    const bytes = await buildWorkbook({
+      sharedStringsXml: shared,
+      sheetRowsXml:
+        `<row r="1"><c r="A1" t="inlineStr"><is><t>Item</t></is></c>` +
+        `<c r="B1" t="inlineStr"><is><t>Qty</t></is></c></row>` +
+        `<row r="2"><c r="A2" t="s"><v>0</v></c><c r="B2" ct="s"><v>42</v></c></row>`,
+    });
+    const table = await readSpreadsheetTable(bytes);
+    expect(table.rows).toEqual([["Shared", "42"]]);
+  });
+
+  it("throws MALFORMED_SPREADSHEET fast for a sheet of unterminated rows", async () => {
+    const header =
+      `<row r="1"><c r="A1" t="inlineStr"><is><t>Item</t></is></c></row>`;
+    const bytes = await buildWorkbook({
+      sharedStringsXml: null,
+      sheetRowsXml: header + "<row><c>".repeat(48_000),
+    });
+    await expect(readSpreadsheetTable(bytes)).rejects.toThrow(
+      "MALFORMED_SPREADSHEET",
+    );
+  });
+
+  it("throws MALFORMED_SPREADSHEET for unterminated shared strings", async () => {
+    const bytes = await buildWorkbook({
+      sharedStringsXml:
+        `<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+        `<si><t>Item</t></si>` +
+        "<si><t>never closed".repeat(100),
+      sheetRowsXml:
+        `<row r="1"><c r="A1" t="inlineStr"><is><t>Item</t></is></c></row>` +
+        `<row r="2"><c r="A2" t="inlineStr"><is><t>Widget</t></is></c></row>`,
+    });
+    await expect(readSpreadsheetTable(bytes)).rejects.toThrow(
+      "MALFORMED_SPREADSHEET",
+    );
+  });
+
+  it("throws SPREADSHEET_TOO_LARGE under a forged declared size via streaming", async () => {
+    const bytes = await buildWorkbook({
+      sharedStringsXml: null,
+      sheetRowsXml:
+        `<row r="1"><c r="A1" t="inlineStr"><is><t>Item</t></is></c></row>` +
+        `<row r="2"><c r="A2" t="inlineStr"><is><t>${"x".repeat(200_000)}</t></is></c></row>`,
+    });
+    const forged = forgeSheetUncompressedSize(bytes, "worksheets/sheet1.xml");
+    await expect(
+      readSpreadsheetTable(forged, { maxDecompressedBytes: 100_000 }),
+    ).rejects.toThrow("SPREADSHEET_TOO_LARGE");
   });
 
   it("throws SPREADSHEET_TOO_LARGE when decompressed entries exceed the budget", async () => {

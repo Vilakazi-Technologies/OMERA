@@ -89,6 +89,70 @@ describe("parseCsvText", () => {
   });
 });
 
+describe("columnStatistics coverage threshold", () => {
+  it("does not call 1-of-3 numeric", () => {
+    const stats = columnStatistics({
+      headers: ["Mixed"],
+      rows: [["1"], ["x"], ["y"]],
+    });
+    expect(stats[0]?.numeric).toBe(false);
+    expect(stats[0]?.parsedCount).toBe(1);
+    expect(stats[0]?.totalCount).toBe(3);
+  });
+
+  it("does not call 2-of-7 numeric", () => {
+    const stats = columnStatistics({
+      headers: ["Mixed"],
+      rows: [["1"], ["2"], ["x"], ["x"], ["x"], ["x"], ["x"]],
+    });
+    expect(stats[0]?.numeric).toBe(false);
+    expect(stats[0]?.parsedCount).toBe(2);
+    expect(stats[0]?.totalCount).toBe(7);
+  });
+
+  it("calls 2-of-5 numeric and reports coverage", () => {
+    const stats = columnStatistics({
+      headers: ["Mixed"],
+      rows: [["1"], ["2"], ["x"], ["x"], ["x"]],
+    });
+    expect(stats[0]?.numeric).toBe(true);
+    expect(stats[0]?.parsedCount).toBe(2);
+    expect(stats[0]?.totalCount).toBe(5);
+    expect(stats[0]?.sum).toBe(3);
+  });
+});
+
+describe("detectCsvDelimiter vote over the first lines", () => {
+  it("lets semicolon data outvote a comma in the title line", () => {
+    const text = [
+      "Sales, Marketing and;ision report",
+      "Widget;2;150",
+      "Gadget;3;250",
+      "Gizmo;1;75",
+    ].join("\n");
+    expect(detectCsvDelimiter(text)).toBe(";");
+  });
+
+  it("keeps a clean comma file on comma", () => {
+    expect(detectCsvDelimiter("a,b,c\n1,2,3\n4,5,6")).toBe(",");
+  });
+
+  it("keeps a clean tab file on tab", () => {
+    expect(detectCsvDelimiter("a\tb\tc\n1\t2\t3\n4\t5\t6")).toBe("\t");
+  });
+});
+
+describe("parseCsvText CR-only line endings", () => {
+  it("treats bare carriage returns as row breaks", () => {
+    const table = parseCsvText("a,b\r1,2\r3,4");
+    expect(table.headers).toEqual(["a", "b"]);
+    expect(table.rows).toEqual([
+      ["1", "2"],
+      ["3", "4"],
+    ]);
+  });
+});
+
 describe("columnStatistics", () => {
   it("sums numeric amount columns", () => {
     const table = parseCsvText(
@@ -139,6 +203,70 @@ describe("parseCsvNumber", () => {
     expect(parseCsvNumber("€1.234,56")).toBe(1234.56);
     expect(parseCsvNumber("£1,234.56")).toBe(1234.56);
   });
+
+  it("reads an explicit leading plus and sign-before-currency forms", () => {
+    expect(parseCsvNumber("+123")).toBe(123);
+    expect(parseCsvNumber("+1.5")).toBe(1.5);
+    expect(parseCsvNumber("-R123")).toBe(-123);
+    expect(parseCsvNumber("+$5")).toBe(5);
+    expect(parseCsvNumber("-€1.234,56")).toBe(-1234.56);
+    expect(parseCsvNumber("R-123")).toBe(-123);
+  });
+
+  it("reads exponent forms including comma-decimal exponents", () => {
+    expect(parseCsvNumber("1e5")).toBe(100000);
+    expect(parseCsvNumber("1.5E-3")).toBeCloseTo(0.0015);
+    expect(parseCsvNumber("1,5e3")).toBe(1500);
+    expect(parseCsvNumber("2E2")).toBe(200);
+  });
+
+  it("reads trailing currency symbols and codes and prefix codes", () => {
+    expect(parseCsvNumber("123€")).toBe(123);
+    expect(parseCsvNumber("123 ZAR")).toBe(123);
+    expect(parseCsvNumber("123 USD")).toBe(123);
+    expect(parseCsvNumber("123 EUR")).toBe(123);
+    expect(parseCsvNumber("ZAR 123")).toBe(123);
+    expect(parseCsvNumber("USD1,234.56")).toBe(1234.56);
+    expect(parseCsvNumber("EUR 1.234,56")).toBe(1234.56);
+    expect(parseCsvNumber("zar 42")).toBe(42);
+  });
+
+  it("reads trailing-minus negatives without double negation", () => {
+    expect(parseCsvNumber("123-")).toBe(-123);
+    expect(parseCsvNumber("-(123)")).toBe(-123);
+    expect(parseCsvNumber("(-123)")).toBe(-123);
+    expect(parseCsvNumber("-(1 234,56)")).toBe(-1234.56);
+  });
+
+  it("reads leading-dot and trailing-dot forms", () => {
+    expect(parseCsvNumber(".5")).toBe(0.5);
+    expect(parseCsvNumber("5.")).toBe(5);
+    expect(parseCsvNumber("-.5")).toBe(-0.5);
+    expect(parseCsvNumber(".")).toBeNull();
+  });
+
+  it("keeps degenerate strings null alongside the widened formats", () => {
+    const nullCases = [
+      "()",
+      "%",
+      "R",
+      "-",
+      "(123",
+      "12,5%%",
+      "9".repeat(400),
+      "1e",
+      "e5",
+      "1e999",
+      "ZAR",
+      "123abc",
+    ];
+    for (const value of nullCases) {
+      expect(parseCsvNumber(value), value.slice(0, 20)).toBeNull();
+    }
+    // One trailing percent is still stripped, as before.
+    expect(parseCsvNumber("12,5%")).toBe(12.5);
+    expect(parseCsvNumber("1 2 3")).toBe(123);
+  });
 });
 
 describe("detectCsvDelimiter with leading blank lines", () => {
@@ -168,6 +296,63 @@ describe("buildSpreadsheetCharts with comma decimals", () => {
     expect(top?.values[0]).toBeCloseTo(2234.56);
     const chartTotal = (top?.values ?? []).reduce((sum, v) => sum + v, 0);
     expect(chartTotal).toBeCloseTo(amount!.sum!);
+  });
+});
+
+describe("buildSpreadsheetCharts column preference", () => {
+  it("charts by the money column rather than the first numeric column", () => {
+    const table = parseCsvText(
+      [
+        "Item,Qty,Amount,Status",
+        "Widget,2,150,ok",
+        "Gadget,3,250,ok",
+        "Widget,1,50,bad",
+        "Gadget,2,20,bad",
+      ].join("\n"),
+    );
+    const charts = buildSpreadsheetCharts(table);
+    const top = charts.find((c) => c.id === "top-categories");
+    expect(top).toBeDefined();
+    expect(top?.title).toContain("by Amount");
+    expect(top?.valueFormat).toBe("currency");
+    expect(top?.labels).toEqual(["Gadget", "Widget"]);
+    expect(top?.values).toEqual([270, 200]);
+  });
+
+  it("uses number format when only a non-money numeric column exists", () => {
+    const table = parseCsvText(
+      [
+        "Item,Qty,Status",
+        "Widget,2,ok",
+        "Gadget,3,ok",
+        "Widget,1,bad",
+        "Gadget,2,bad",
+      ].join("\n"),
+    );
+    const charts = buildSpreadsheetCharts(table);
+    const top = charts.find((c) => c.id === "top-categories");
+    expect(top).toBeDefined();
+    expect(top?.title).toContain("by Qty");
+    expect(top?.valueFormat).toBe("number");
+  });
+
+  it("prefers a category column with at least three distinct values", () => {
+    const table = parseCsvText(
+      [
+        "Item,Region,Amount",
+        "Alpha,North,100",
+        "Beta,South,200",
+        "Gamma,North,300",
+        "Delta,South,400",
+        "Alpha,South,50",
+        "Beta,North,60",
+      ].join("\n"),
+    );
+    const charts = buildSpreadsheetCharts(table);
+    const top = charts.find((c) => c.id === "top-categories");
+    expect(top).toBeDefined();
+    expect(top?.title).toContain("Top Item by Amount");
+    expect(top?.labels).toEqual(["Delta", "Gamma", "Beta", "Alpha"]);
   });
 });
 

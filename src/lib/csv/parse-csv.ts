@@ -8,14 +8,31 @@ const MAX_COLS = 64;
 
 export type CsvDelimiter = "," | ";" | "\t";
 
-/** Delimiter vote on the first non-empty line: a delimiter wins only when strictly most frequent. */
+/**
+ * Delimiter vote over the first up-to-5 non-empty lines: counts are summed
+ * across those lines (quote-aware, per line) so a title line containing a
+ * stray comma or semicolon cannot outvote the data lines below it. Blank
+ * and whitespace-only lines are skipped without voting. A delimiter wins
+ * only when strictly most frequent; ties fall back to comma.
+ */
 export function detectCsvDelimiter(raw: string): CsvDelimiter {
   const text = raw.replace(/^\uFEFF/, "");
   let commas = 0;
   let semis = 0;
   let tabs = 0;
+  let lineCommas = 0;
+  let lineSemis = 0;
+  let lineTabs = 0;
+  let linesSeen = 0;
   let inQuotes = false;
   let lineHasContent = false;
+  const commitLine = () => {
+    if (!lineHasContent) return;
+    commas += lineCommas;
+    semis += lineSemis;
+    tabs += lineTabs;
+    linesSeen += 1;
+  };
   for (let i = 0; i < text.length; i += 1) {
     const ch = text[i];
     const next = text[i + 1];
@@ -33,19 +50,20 @@ export function detectCsvDelimiter(raw: string): CsvDelimiter {
       continue;
     }
     if (ch === "\n" || ch === "\r") {
-      if (!lineHasContent) {
-        commas = 0;
-        semis = 0;
-        tabs = 0;
-        continue;
-      }
-      break;
+      commitLine();
+      lineCommas = 0;
+      lineSemis = 0;
+      lineTabs = 0;
+      lineHasContent = false;
+      if (linesSeen >= 5) break;
+      continue;
     }
     if (ch !== " " && ch !== "\t" && ch !== "\u00A0") lineHasContent = true;
-    if (ch === ",") commas += 1;
-    if (ch === ";") semis += 1;
-    if (ch === "\t") tabs += 1;
+    if (ch === ",") lineCommas += 1;
+    if (ch === ";") lineSemis += 1;
+    if (ch === "\t") lineTabs += 1;
   }
+  if (linesSeen < 5) commitLine();
   if (tabs > commas && tabs > semis) return "\t";
   return semis > commas ? ";" : ",";
 }
@@ -114,16 +132,15 @@ export function parseCsvText(raw: string, delimiter?: CsvDelimiter): CsvTable {
       cell = "";
       continue;
     }
-    if (ch === "\n" || (ch === "\r" && next === "\n")) {
+    if (ch === "\n" || ch === "\r") {
       row.push(cell.trim());
       cell = "";
       if (row.some((value) => value.length > 0)) rows.push(row);
       row = [];
-      if (ch === "\r") i += 1;
+      if (ch === "\r" && next === "\n") i += 1;
       if (rows.length > MAX_ROWS) break;
       continue;
     }
-    if (ch === "\r") continue;
     cell += ch;
   }
   if (cell.length > 0 || row.length > 0) {
@@ -151,43 +168,92 @@ export function parseCsvText(raw: string, delimiter?: CsvDelimiter): CsvTable {
   return { headers, rows: dataRows };
 }
 
-/** Plain amounts, currency prefixes, thousands separators, comma decimals, percent points, and accounting negatives. */
-export function parseCsvNumber(value: string): number | null {
-  let trimmed = value.trim();
-  if (!trimmed) return null;
-  let negative = false;
-  if (trimmed.startsWith("(") && trimmed.endsWith(")")) {
-    negative = true;
-    trimmed = trimmed.slice(1, -1).trim();
-  }
-  if (trimmed.endsWith("%")) {
-    trimmed = trimmed.slice(0, -1).trim();
-  }
-  if (!trimmed) return null;
-  let cleaned = trimmed
-    .replace(/[\s\u00A0]/g, "")
-    .replace(/^(R|\$|€|£)/i, "");
-  if (!cleaned) return null;
+const PREFIX_CURRENCY = /^(ZAR|USD|EUR|[R$€£])/i;
+const SUFFIX_CURRENCY = /(ZAR|USD|EUR|[R$€£])$/i;
 
-  const lastDot = cleaned.lastIndexOf(".");
-  const lastComma = cleaned.lastIndexOf(",");
+/**
+ * Plain amounts, currency prefixes/suffixes and codes, thousands
+ * separators, comma decimals, exponent forms, dot-edge forms, percent
+ * points, trailing-minus and accounting-parenthesis negatives. Sign,
+ * parenthesis, percent, and currency layers are stripped exactly once
+ * each (paren/sign may recur inside a parenthesis), and any negative
+ * layer applies a single -Math.abs at the end, so "-(123)" and "(-123)"
+ * both read as -123 without double negation.
+ */
+export function parseCsvNumber(value: string): number | null {
+  let text = value.trim();
+  if (!text) return null;
+  // Spaces go first: "1 2 3" reads as 123, "123 ZAR" as "123ZAR".
+  text = text.replace(/[\s\u00A0]/g, "");
+  if (!text) return null;
+
+  let negative = false;
+  let percentStripped = false;
+  const stripLeadingSign = () => {
+    if (text.startsWith("-")) {
+      negative = true;
+      text = text.slice(1);
+    } else if (text.startsWith("+")) {
+      text = text.slice(1);
+    }
+  };
+  const stripTrailingMinus = () => {
+    if (text.length > 1 && text.endsWith("-")) {
+      negative = true;
+      text = text.slice(0, -1);
+    }
+  };
+
+  stripLeadingSign();
+  if (text.startsWith("(")) {
+    if (!text.endsWith(")")) return null;
+    negative = true;
+    text = text.slice(1, -1);
+  }
+  if (!percentStripped && text.endsWith("%")) {
+    percentStripped = true;
+    text = text.slice(0, -1);
+  }
+  stripTrailingMinus();
+  stripLeadingSign();
+  text = text.replace(PREFIX_CURRENCY, "");
+  stripLeadingSign();
+  if (SUFFIX_CURRENCY.test(text)) {
+    text = text.replace(SUFFIX_CURRENCY, "");
+  }
+  stripTrailingMinus();
+  if (!text || !/\d/.test(text)) return null;
+
+  // Split the exponent off first so comma-decimal handling sees only the
+  // mantissa ("1,5e3" -> mantissa "1,5", exponent "e3").
+  const exponentMatch = /^([^eE]+)([eE][+-]?\d+)?$/.exec(text);
+  if (!exponentMatch) return null;
+  let mantissa = exponentMatch[1];
+  const exponent = exponentMatch[2] ?? "";
+
+  const lastDot = mantissa.lastIndexOf(".");
+  const lastComma = mantissa.lastIndexOf(",");
   if (lastDot >= 0 && lastComma >= 0) {
     if (lastComma > lastDot) {
-      cleaned = cleaned.replace(/\./g, "").replace(",", ".");
+      mantissa = mantissa.replace(/\./g, "").replace(",", ".");
     } else {
-      cleaned = cleaned.replace(/,/g, "");
+      mantissa = mantissa.replace(/,/g, "");
     }
   } else if (lastComma >= 0) {
-    if (/^-?\d{1,3}(,\d{3})+$/.test(cleaned)) {
-      cleaned = cleaned.replace(/,/g, "");
-    } else if (/^-?\d+,\d+$/.test(cleaned)) {
-      cleaned = cleaned.replace(",", ".");
+    if (/^\d{1,3}(,\d{3})+$/.test(mantissa)) {
+      mantissa = mantissa.replace(/,/g, "");
+    } else if (/^\d+,\d+$/.test(mantissa)) {
+      mantissa = mantissa.replace(",", ".");
     } else {
       return null;
     }
   }
 
-  if (!/^-?\d+(\.\d+)?$/.test(cleaned)) return null;
+  if (mantissa.startsWith(".")) mantissa = `0${mantissa}`;
+  if (mantissa.endsWith(".")) mantissa = `${mantissa}0`;
+
+  const cleaned = `${mantissa}${exponent}`;
+  if (!/^\d+(\.\d+)?([eE][+-]?\d+)?$/.test(cleaned)) return null;
   const n = Number.parseFloat(cleaned);
   if (!Number.isFinite(n)) return null;
   return negative ? -Math.abs(n) : n;
@@ -200,6 +266,10 @@ export type ColumnStats = {
   count: number;
   min: number | null;
   max: number | null;
+  /** Values in this column that parsed as numbers. */
+  parsedCount: number;
+  /** Total values examined in this column (the threshold denominator). */
+  totalCount: number;
 };
 
 export function columnStatistics(table: CsvTable): ColumnStats[] {
@@ -208,7 +278,7 @@ export function columnStatistics(table: CsvTable): ColumnStats[] {
     const numbers = values
       .map(parseCsvNumber)
       .filter((n): n is number => n !== null);
-    const numeric = numbers.length >= Math.max(1, Math.floor(values.length * 0.4));
+    const numeric = numbers.length >= Math.ceil(values.length * 0.4);
     if (!numeric || numbers.length === 0) {
       return {
         header,
@@ -217,6 +287,8 @@ export function columnStatistics(table: CsvTable): ColumnStats[] {
         count: values.filter((v) => v.trim()).length,
         min: null,
         max: null,
+        parsedCount: numbers.length,
+        totalCount: values.length,
       };
     }
     let sum = 0;
@@ -234,6 +306,8 @@ export function columnStatistics(table: CsvTable): ColumnStats[] {
       count: numbers.length,
       min,
       max,
+      parsedCount: numbers.length,
+      totalCount: values.length,
     };
   });
 }
