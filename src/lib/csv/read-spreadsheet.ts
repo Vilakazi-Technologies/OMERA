@@ -268,6 +268,24 @@ function makeBudget(options?: ReadSpreadsheetOptions): DecompressionBudget {
   return { limit, used: 0 };
 }
 
+/**
+ * Adds one entry's ACTUAL decompressed byte count to the budget and
+ * throws SPREADSHEET_TOO_LARGE once the cumulative total exceeds the
+ * limit. Shared by the streaming path (called per chunk) and the
+ * no-internalStream fallback (called once with the materialized text's
+ * byte length), so neither path ever accounts by declared size — a
+ * forged small declared size cannot understate usage in either.
+ */
+export function accumulateEntryBytes(
+  budget: DecompressionBudget,
+  byteLength: number,
+): void {
+  budget.used += byteLength;
+  if (budget.used > budget.limit) {
+    throw new Error("SPREADSHEET_TOO_LARGE");
+  }
+}
+
 type ZipEntryStream = {
   on(event: "data", callback: (chunk: string) => void): ZipEntryStream;
   on(event: "end", callback: () => void): ZipEntryStream;
@@ -288,7 +306,10 @@ type ZipEntryStream = {
  * pauses the stream, drops further chunks, and rejects with
  * SPREADSHEET_TOO_LARGE — ahead of JSZip's own end-of-stream size
  * mismatch error for forged headers. If `internalStream` is ever
- * unavailable, falls back to checking length right after async().
+ * unavailable, falls back to async() and then accounts the materialized
+ * text's ACTUAL byte length through the same accumulateEntryBytes
+ * helper (post-materialization check; the declared-size pre-check above
+ * remains the early guard for honest-but-huge entries).
  */
 async function readEntryText(
   entry: JSZip.JSZipObject,
@@ -310,26 +331,27 @@ async function readEntryText(
   ).internalStream;
   if (typeof internalStream !== "function") {
     const text = await entry.async("string");
-    budget.used += hasKnownSize
-      ? knownSize
-      : new TextEncoder().encode(text).byteLength;
-    if (budget.used > budget.limit) {
-      throw new Error("SPREADSHEET_TOO_LARGE");
-    }
+    accumulateEntryBytes(
+      budget,
+      new TextEncoder().encode(text).byteLength,
+    );
     return text;
   }
 
   return new Promise<string>((resolve, reject) => {
     let settled = false;
-    let entryBytes = 0;
     const chunks: string[] = [];
     const encoder = new TextEncoder();
     const stream = internalStream.call(entry, "string");
     stream
       .on("data", (chunk: string) => {
         if (settled) return;
-        entryBytes += encoder.encode(chunk).byteLength;
-        if (budget.used + entryBytes > budget.limit) {
+        try {
+          accumulateEntryBytes(
+            budget,
+            encoder.encode(chunk).byteLength,
+          );
+        } catch {
           settled = true;
           try {
             stream.pause();
@@ -350,7 +372,7 @@ async function readEntryText(
       .on("end", () => {
         if (settled) return;
         settled = true;
-        budget.used += entryBytes;
+        // Actual bytes were already committed per chunk above.
         resolve(chunks.join(""));
       });
     stream.resume();

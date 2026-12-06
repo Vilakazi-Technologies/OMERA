@@ -2,6 +2,7 @@ import JSZip from "jszip";
 import { describe, expect, it } from "vitest";
 import { parseCsvText, type CsvTable } from "@/lib/csv/parse-csv";
 import {
+  accumulateEntryBytes,
   readSpreadsheetTable,
   spreadsheetToText,
   tableToCsvText,
@@ -354,6 +355,39 @@ describe("readSpreadsheetTable", () => {
     const bytes = await zip.generateAsync({ type: "uint8array" });
     await expect(readSpreadsheetTable(bytes)).rejects.toThrow(
       "EMPTY_SPREADSHEET",
+    );
+  });
+});
+
+describe("accumulateEntryBytes (shared decompression accounting)", () => {
+  // Both the streaming path (per chunk) and the no-internalStream
+  // fallback (once, with the materialized text's ACTUAL byte length)
+  // account through this helper, so a forged declared size cannot
+  // understate usage in either path. Forcing the fallback itself in an
+  // integration test is impractical: with forged headers JSZip's own
+  // end-of-stream size-mismatch error pre-empts the fallback check
+  // (still fail-closed, different message), so actual-byte accounting
+  // is pinned here at the shared helper both paths use.
+  it("adds actual bytes under the limit without throwing", () => {
+    const budget = { limit: 100_000, used: 90_000 };
+    accumulateEntryBytes(budget, 5_000);
+    expect(budget.used).toBe(95_000);
+  });
+
+  it("throws SPREADSHEET_TOO_LARGE when actual bytes cross the budget", () => {
+    const budget = { limit: 100_000, used: 0 };
+    // A forged declared size of 10 must not matter: only the actual
+    // 200_000 decompressed bytes passed in are counted.
+    expect(() => accumulateEntryBytes(budget, 200_000)).toThrow(
+      "SPREADSHEET_TOO_LARGE",
+    );
+  });
+
+  it("accounts cumulatively across entries", () => {
+    const budget = { limit: 100_000, used: 0 };
+    accumulateEntryBytes(budget, 60_000);
+    expect(() => accumulateEntryBytes(budget, 50_000)).toThrow(
+      "SPREADSHEET_TOO_LARGE",
     );
   });
 });

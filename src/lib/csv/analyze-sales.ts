@@ -65,7 +65,15 @@ function buildInput(
     numericSummaries: statLines,
     sampleRows,
   });
-  return `<spreadsheet_data>\n${payload}\n</spreadsheet_data>`;
+  // A cell containing the literal closing fence must not break out of
+  // the fence: "<\/..." is a valid JSON escape for "</" inside the
+  // stringified payload, so JSON.parse still yields the original text
+  // while the tag is no longer recognizable to the model.
+  const safePayload = payload.replace(
+    /<\/spreadsheet_data>/g,
+    "<\\/spreadsheet_data>",
+  );
+  return `<spreadsheet_data>\n${safePayload}\n</spreadsheet_data>`;
 }
 
 function heuristicAnalysis(
