@@ -645,7 +645,7 @@ export default function FormFillPage() {
                 You can speak an answer and confirm it before it is saved.
                 Max {FORM_PDF_FILE_LIMIT_MB}&nbsp;MB. Unlock passworded PDFs first.
               </p>
-              <label className="mt-6 cursor-pointer rounded-full bg-white px-5 py-2.5 text-sm font-medium text-black hover:bg-white/90">
+              <label className="mt-6 cursor-pointer rounded-full bg-white px-5 py-2.5 text-sm font-medium text-black hover:bg-white/90 focus-within:ring-2 focus-within:ring-amber-300/60 focus-within:ring-offset-2 focus-within:ring-offset-black">
                 {uploading ? "Reading your form…" : "Choose file"}
                 <input
                   ref={fileInputRef}

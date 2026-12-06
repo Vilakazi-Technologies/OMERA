@@ -5,23 +5,9 @@ import {
   buildWebResearchSystemContextBounded,
   formatWebResearchContext,
   questionNeedsCurrentFacts,
-  shouldResearchOnGoogle,
 } from "@/lib/search/web-research";
 
 vi.mock("server-only", () => ({}));
-
-describe("shouldResearchOnGoogle", () => {
-  it("skips greetings and runs for substantive messages", () => {
-    expect(shouldResearchOnGoogle("hi")).toBe(false);
-    expect(shouldResearchOnGoogle("Thanks!")).toBe(false);
-    expect(
-      shouldResearchOnGoogle("What is the CIPC annual return fee in 2026?"),
-    ).toBe(true);
-    expect(
-      shouldResearchOnGoogle("Help me price tutoring in Johannesburg"),
-    ).toBe(true);
-  });
-});
 
 describe("questionNeedsCurrentFacts", () => {
   it("selects fee and date questions and skips a greeting", () => {

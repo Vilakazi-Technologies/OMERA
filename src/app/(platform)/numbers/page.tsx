@@ -101,7 +101,7 @@ export default function NumbersPage() {
                 and Net Profit. Comma or semicolon files both work. Older
                 .xls files need saving as .xlsx (or exporting as CSV) first.
               </p>
-              <label className="mt-6 cursor-pointer rounded-full bg-white px-5 py-2.5 text-sm font-medium text-black hover:bg-white/90">
+              <label className="mt-6 cursor-pointer rounded-full bg-white px-5 py-2.5 text-sm font-medium text-black hover:bg-white/90 focus-within:ring-2 focus-within:ring-amber-300/60 focus-within:ring-offset-2 focus-within:ring-offset-black">
                 Choose CSV or Excel file
                 <input
                   type="file"

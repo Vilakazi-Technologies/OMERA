@@ -17,26 +17,6 @@ When a "Reddit community research" section appears below, treat it as cached pub
 NEVER say you cannot browse the web, lack real-time access, or are "only trained on data" when this section is present.
 If results are empty or marked failed, answer from what you know about the topic, state that live search returned no usable hits, and do not lecture the user about AI training limits.`;
 
-export function shouldResearchOnGoogle(userMessage: string): boolean {
-  const text = userMessage.trim();
-  if (text.length < 4) return false;
-  if (
-    /^(hi|hello|hey|thanks|thank you|ok|okay|cool|great)\b[!.,?\s]*$/i.test(
-      text,
-    )
-  ) {
-    return false;
-  }
-  if (
-    /\b(google|search the web|search online|look up|look online|find out about|browse the web|on the internet)\b/i.test(
-      text,
-    )
-  ) {
-    return true;
-  }
-  return text.length >= 6;
-}
-
 const CURRENT_FACT =
   /\b(current|currently|latest|today|tonight|yesterday|this week|this month|this year|20[12]\d|fee|fees|price|prices|tariff|rate|rates|deadline|gazette|minister|sars|cipc|exchange rate|inflation|tender notice|who is|announced|right now|as of|news|weather|forecast|score|election|rand|dollar)\b/i;
 

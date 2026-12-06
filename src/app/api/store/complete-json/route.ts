@@ -11,6 +11,8 @@ import { readJsonBody } from "@/lib/http/read-body";
 
 export const runtime = "nodejs";
 
+const COMPLETE_JSON_BODY_LIMIT = 256_000;
+
 /** Lorraine Beauté — JSON completion via same OpenRouter / Gemini stack as ViLATECH AI chat. */
 export async function POST(req: Request) {
   const denied = authorizeStoreGateway(req);
@@ -22,7 +24,7 @@ export async function POST(req: Request) {
 
   let body: { system?: string; user?: string };
   try {
-    const raw = await readJsonBody(req, 256_000);
+    const raw = await readJsonBody(req, COMPLETE_JSON_BODY_LIMIT);
     body =
       raw && typeof raw === "object"
         ? (raw as { system?: string; user?: string })

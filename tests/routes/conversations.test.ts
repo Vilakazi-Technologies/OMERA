@@ -234,4 +234,14 @@ describe("PATCH /api/conversations/[id] validation", () => {
     expect(await response.json()).toEqual({ error: "INVALID_REQUEST" });
     expect(vi.mocked(updateConversationMeta)).not.toHaveBeenCalled();
   });
+
+  it("rejects_unknown_fields", async () => {
+    const response = await patchConversationRoute(
+      patchRequest({ title: "Renamed chat", bogus: 1 }),
+      params,
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "INVALID_REQUEST" });
+    expect(vi.mocked(updateConversationMeta)).not.toHaveBeenCalled();
+  });
 });

@@ -10,6 +10,8 @@ import { readJsonBody } from "@/lib/http/read-body";
 
 export const runtime = "nodejs";
 
+const COMPLETE_VISION_JSON_BODY_LIMIT = 8_000_000;
+
 /** Lorraine Beauté skin scan — vision + JSON via ViLATECH AI OpenRouter. */
 export async function POST(req: Request) {
   const denied = authorizeStoreGateway(req);
@@ -21,7 +23,10 @@ export async function POST(req: Request) {
 
   let body: { system?: string; user?: string; imageDataUrl?: string };
   try {
-    const raw = await readJsonBody(req, 8_000_000);
+    const raw = await readJsonBody(
+      req,
+      COMPLETE_VISION_JSON_BODY_LIMIT,
+    );
     body =
       raw && typeof raw === "object"
         ? (raw as { system?: string; user?: string; imageDataUrl?: string })
