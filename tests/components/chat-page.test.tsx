@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
@@ -331,5 +332,96 @@ describe("message bubble markdown-lite rendering", () => {
   it("renders nothing for an empty assistant message", () => {
     const { container } = render(<MessageBubble message={assistant("  ")} />);
     expect(container.firstChild).toBeNull();
+  });
+});
+
+describe("new-chat creation guards", () => {
+  function pendingCreates() {
+    const resolvers: Array<(id: string) => void> = [];
+    authFixtureFns.createConversation.mockImplementation(
+      () =>
+        new Promise<string>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+    return resolvers;
+  }
+
+  it("mount_with_zero_conversations_creates_exactly_once", async () => {
+    resetAuthFixture({ conversations: [], activeId: null });
+    pendingCreates();
+    render(
+      <StrictMode>
+        <ChatPage />
+      </StrictMode>,
+    );
+    await waitFor(() => {
+      expect(authFixtureFns.createConversation).toHaveBeenCalledTimes(1);
+    });
+    expect(authFixtureFns.createConversation).toHaveBeenCalledWith("chat");
+  });
+
+  it("repeated_new_chat_triggers_reuse_the_pending_creation", async () => {
+    resetAuthFixture({ conversations: [], activeId: null });
+    const resolvers = pendingCreates();
+    const view = render(
+      <StrictMode>
+        <ChatPage />
+      </StrictMode>,
+    );
+    view.rerender(
+      <StrictMode>
+        <ChatPage />
+      </StrictMode>,
+    );
+    await waitFor(() => {
+      expect(resolvers).toHaveLength(1);
+    });
+    expect(authFixtureFns.createConversation).toHaveBeenCalledTimes(1);
+  });
+
+  it("an_empty_new_conversation_never_spawns_another", async () => {
+    resetAuthFixture();
+    authFixtureFns.createConversation.mockImplementation(async () => "conv-x");
+    render(
+      <StrictMode>
+        <ChatPage />
+      </StrictMode>,
+    );
+    await screen.findByRole("textbox");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(authFixtureFns.createConversation).not.toHaveBeenCalled();
+  });
+
+  it("sending_while_creation_is_pending_targets_the_created_conversation", async () => {
+    resetAuthFixture({
+      persistence: "supabase",
+      conversations: [],
+      activeId: null,
+    });
+    vi.mocked(persistMessage).mockResolvedValue(undefined);
+    vi.mocked(persistConversationTitle).mockResolvedValue(undefined);
+    vi.mocked(persistCompletedAnswer).mockResolvedValue(true);
+    const resolvers = pendingCreates();
+    installFetchRouter(
+      async () => ({ ok: true, body: tokenStream(["Hello back"]) }) as Response,
+    );
+    render(<ChatPage />);
+    await waitFor(() => {
+      expect(resolvers).toHaveLength(1);
+    });
+    await sendDraft("Help me price my service.");
+    resolvers.forEach((resolve, index) => {
+      resolve(index === 0 ? "conv-created" : "conv-other");
+    });
+    await waitFor(() => {
+      expect(chatFetchCalls()).toHaveLength(1);
+    });
+    expect(authFixtureFns.createConversation).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(chatFetchCalls()[0][1]!.body as string);
+    expect(body.conversationId).toBe("conv-created");
+    expect(JSON.stringify(updateConversation.mock.calls)).toContain(
+      "conv-created",
+    );
   });
 });

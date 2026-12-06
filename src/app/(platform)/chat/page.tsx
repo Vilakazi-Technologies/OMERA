@@ -1,6 +1,13 @@
 "use client";
 
-import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useSearchParams } from "next/navigation";
 import { SA_LANGUAGES } from "@/lib/languages";
 import { MessageBubble } from "@/components/message-bubble";
@@ -136,6 +143,28 @@ function ChatPageContent() {
   const abortRef = useRef<AbortController | null>(null);
   const assistantIdRef = useRef<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const createConversationPromiseRef = useRef<Promise<string> | null>(null);
+
+  /**
+   * Share one in-flight creation so the mount auto-create effect and a
+   * send that arrives while creation is pending cannot each create their
+   * own conversation. The ref clears once creation settles, so a later
+   * genuine need (for example after deleting the last chat) can retry.
+   */
+  const ensureConversation = useCallback((): Promise<string> => {
+    if (createConversationPromiseRef.current) {
+      return createConversationPromiseRef.current;
+    }
+    const promise = createConversation("chat");
+    createConversationPromiseRef.current = promise;
+    const clear = () => {
+      if (createConversationPromiseRef.current === promise) {
+        createConversationPromiseRef.current = null;
+      }
+    };
+    void promise.then(clear, clear);
+    return promise;
+  }, [createConversation]);
 
   const conversation =
     conversations.find((c) => c.id === activeId) ??
@@ -145,9 +174,9 @@ function ChatPageContent() {
 
   useEffect(() => {
     if (!conversation && conversations.length === 0) {
-      void createConversation("chat");
+      void ensureConversation().catch(() => undefined);
     }
-  }, [conversation, conversations.length, createConversation]);
+  }, [conversation, conversations.length, ensureConversation]);
 
   useEffect(() => {
     const previous = lastStreamConvRef.current;
@@ -343,7 +372,7 @@ function ChatPageContent() {
 
     if (!convId) {
       try {
-        convId = await createConversation("chat");
+        convId = await ensureConversation();
         baseMessages = [];
         titleBase = "New chat";
       } catch {
