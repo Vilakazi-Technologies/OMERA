@@ -1,6 +1,8 @@
 export type CsvTable = {
   headers: string[];
   rows: string[][];
+  /** 0-based index of the header row in the source (before title rows). */
+  headerRowIndex?: number;
 };
 
 const MAX_ROWS = 5000;
@@ -165,7 +167,7 @@ export function parseCsvText(raw: string, delimiter?: CsvDelimiter): CsvTable {
     (h, index) => h || `Column ${index + 1}`,
   );
   const dataRows = normalized.slice(headerIndex + 1);
-  return { headers, rows: dataRows };
+  return { headers, rows: dataRows, headerRowIndex: headerIndex };
 }
 
 const PREFIX_CURRENCY = /^(ZAR|USD|EUR|[R$€£])/i;

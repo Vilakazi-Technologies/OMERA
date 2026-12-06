@@ -109,6 +109,16 @@ describe("csv analyze route", () => {
     expect(vi.mocked(analyzeSpreadsheetCsv)).toHaveBeenCalled();
   });
 
+  it("empty_csv_returns_400_without_consuming_quota", async () => {
+    const response = await POST(
+      post({ fileName: "sales.csv", csv: "Item,Qty\n", goal: "overview" }),
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "INVALID_REQUEST" });
+    expect(vi.mocked(consumeQuota)).not.toHaveBeenCalled();
+    expect(vi.mocked(analyzeSpreadsheetCsv)).not.toHaveBeenCalled();
+  });
+
   it("denied_csv_quota_returns_429", async () => {
     vi.mocked(consumeQuota).mockResolvedValue({
       allowed: false,

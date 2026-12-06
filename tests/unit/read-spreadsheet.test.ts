@@ -142,6 +142,7 @@ describe("readSpreadsheetTable", () => {
       sheetTarget: "worksheets/data.xml",
     });
     const table = await readSpreadsheetTable(bytes);
+    expect(table.headerRowIndex).toBe(0);
     expect(table.headers).toEqual(["Item", "Qty", "Unit price"]);
     expect(table.rows).toEqual([
       ["Widget", "2", "12.5"],
@@ -422,6 +423,7 @@ describe("tableToCsvText", () => {
         ["Widget, large", 'Say "hi"', "2"],
         ["Multi\nline", "plain", "3"],
       ],
+      headerRowIndex: 0,
     };
     const csv = tableToCsvText(table);
     expect(csv).toContain('"Widget, large"');
@@ -436,6 +438,7 @@ describe("tableToCsvText", () => {
         ["a;b", "12.5"],
         ["c", "9"],
       ],
+      headerRowIndex: 0,
     };
     const csv = tableToCsvText(table);
     expect(csv).toContain('"Qty; sold; total"');
@@ -449,6 +452,7 @@ describe("tableToCsvText", () => {
         ["a\tb", "2"],
         ["plain", "3"],
       ],
+      headerRowIndex: 0,
     };
     const csv = tableToCsvText(table);
     expect(csv).toContain('"A\tB\tC"');

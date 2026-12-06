@@ -53,6 +53,12 @@ describe("parseCsvText", () => {
       ["Widget", "2", "150"],
       ["Gadget", "3", "250"],
     ]);
+    expect(table.headerRowIndex).toBe(2);
+  });
+
+  it("reports headerRowIndex 0 when the first row is the header", () => {
+    const table = parseCsvText("date,amount\n2026-01-01,100\n2026-01-02,250");
+    expect(table.headerRowIndex).toBe(0);
   });
 
   it("finds the real header below a multi-cell title row", () => {

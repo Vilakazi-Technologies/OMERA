@@ -437,7 +437,7 @@ export async function readSpreadsheetTable(
   const headers = normalized[0].map((h, index) => h || `Column ${index + 1}`);
   const rows = normalized.slice(1);
   if (rows.length === 0) throw new Error("EMPTY_SPREADSHEET");
-  return { headers, rows };
+  return { headers, rows, headerRowIndex: 0 };
 }
 
 /**
