@@ -14,6 +14,15 @@ it("builds_fallback_fields_without_ai", () => {
   expect(fields[0].required).toBe(true);
 });
 
+it("copies_issuer_prefill_into_the_stored_field", () => {
+  const fields = fallbackFormFields([
+    { id: "tax_number", kind: "text", required: true, initialValue: "ISSUER VALUE" },
+    { id: "agree", kind: "checkbox", required: false, initialValue: true },
+  ]);
+  expect(fields[0].initialValue).toBe("ISSUER VALUE");
+  expect(fields[1].initialValue).toBe(true);
+});
+
 it("prefers_widget_tooltips_over_field_ids", () => {
   const fields = fallbackFormFields([
     {

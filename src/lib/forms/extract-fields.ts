@@ -51,6 +51,9 @@ function mergeTranslated(
       `Please provide a value for ${field.id}.`,
     kind: field.kind,
     ...(field.options ? { options: field.options } : {}),
+    ...(field.initialValue !== undefined
+      ? { initialValue: field.initialValue }
+      : {}),
   }));
 }
 

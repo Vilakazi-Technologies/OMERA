@@ -8,7 +8,7 @@ import { extractFormFields } from "@/lib/forms/extract-fields";
 import type { PdfFieldInfo } from "@/lib/forms/pdf-fields";
 
 const INSPECTED: PdfFieldInfo[] = [
-  { id: "full_name", kind: "text", required: true, initialValue: "" },
+  { id: "full_name", kind: "text", required: true, initialValue: "ISSUER VALUE" },
   { id: "permission", kind: "checkbox", required: false, initialValue: false },
   {
     id: "method",
@@ -72,7 +72,11 @@ it("translated_prompts_keep_the_canonical_field_names", async () => {
     prompt: "Sikuxhumane kanjani?",
     kind: "choice",
     options: ["Email", "Phone"],
+    initialValue: "",
   });
+  expect(fields.find((field) => field.id === "full_name")?.initialValue).toBe(
+    "ISSUER VALUE",
+  );
 });
 
 it("uses_humanized_fallback_when_ai_is_unavailable", async () => {

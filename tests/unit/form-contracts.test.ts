@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   parseStrictXavaniFields,
+  validateAnswerPatch,
   validateSubmittedAnswers,
   type CanonicalFieldDef,
 } from "@/lib/forms/contracts";
@@ -103,5 +104,45 @@ describe("validateSubmittedAnswers", () => {
     expect(() =>
       validateSubmittedAnswers(SUBSET_DEFS, { full_name: true as never }),
     ).toThrow("INVALID_ANSWER_TYPE");
+  });
+});
+
+describe("validateAnswerPatch with issuer prefill", () => {
+  const PREFILLED_DEFS: CanonicalFieldDef[] = [
+    { id: "full_name", kind: "text", required: true, initialValue: "ISSUER VALUE" },
+    { id: "agree", kind: "checkbox", required: true, initialValue: true },
+    {
+      id: "method",
+      kind: "choice",
+      required: true,
+      options: ["Email", "Phone"],
+      initialValue: "Email",
+    },
+  ];
+
+  it("an_untouched_required_field_with_an_initial_value_passes", () => {
+    expect(() => validateAnswerPatch(PREFILLED_DEFS, {})).not.toThrow();
+  });
+
+  it("an_explicitly_blanked_required_field_does_not_fall_back_to_initial", () => {
+    expect(() =>
+      validateAnswerPatch(PREFILLED_DEFS, { full_name: "" }),
+    ).toThrow("MISSING_REQUIRED_VALUE");
+    expect(() =>
+      validateAnswerPatch(PREFILLED_DEFS, { agree: false }),
+    ).toThrow("MISSING_REQUIRED_VALUE");
+    expect(() =>
+      validateAnswerPatch(PREFILLED_DEFS, { method: "" }),
+    ).toThrow("MISSING_REQUIRED_VALUE");
+  });
+
+  it("an_untouched_required_field_with_an_empty_initial_is_missing", () => {
+    const defs: CanonicalFieldDef[] = [
+      { id: "full_name", kind: "text", required: true, initialValue: "" },
+      { id: "agree", kind: "checkbox", required: true, initialValue: false },
+    ];
+    expect(() => validateAnswerPatch(defs, {})).toThrow(
+      "MISSING_REQUIRED_VALUE",
+    );
   });
 });

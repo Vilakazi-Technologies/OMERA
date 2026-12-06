@@ -31,6 +31,9 @@ export function fallbackFormFields(
       prompt,
       kind: field.kind,
       ...(field.options ? { options: field.options } : {}),
+      ...(field.initialValue !== undefined
+        ? { initialValue: field.initialValue }
+        : {}),
     };
   });
 }

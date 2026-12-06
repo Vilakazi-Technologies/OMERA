@@ -21,7 +21,10 @@ vi.mock("@/lib/db/form-sessions", () => ({
 import { requireIdentity } from "@/lib/auth/require-identity";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import { getFormSession, updateFormSession } from "@/lib/db/form-sessions";
-import type { FormSessionRecord } from "@/lib/db/form-sessions";
+import type {
+  FormSessionRecord,
+  StoredFormField,
+} from "@/lib/db/form-sessions";
 import {
   EXPORT_RESPONSE_LIMIT,
   GET,
@@ -41,6 +44,29 @@ async function fixturePdf(): Promise<Uint8Array> {
   method.addOptions(["Email", "Phone"]);
   method.addToPage(page, { x: 40, y: 600, width: 200, height: 24 });
   return pdf.save();
+}
+
+async function prefillFixturePdf(
+  options: { nameRequired?: boolean } = {},
+): Promise<Uint8Array> {
+  const pdf = await PDFDocument.create();
+  const page = pdf.addPage([600, 800]);
+  const form = pdf.getForm();
+  const name = form.createTextField("full_name");
+  if (options.nameRequired !== false) name.enableRequired();
+  name.setText("ISSUER VALUE");
+  name.addToPage(page, { x: 40, y: 700, width: 350, height: 24 });
+  const consent = form.createCheckBox("agree");
+  consent.check();
+  consent.addToPage(page, { x: 40, y: 650, width: 20, height: 20 });
+  return pdf.save();
+}
+
+function sessionWithFields(
+  bytes: Uint8Array,
+  fields: StoredFormField[],
+): FormSessionRecord {
+  return { ...sessionFor(bytes, {}), fields, documentKind: "acroform" };
 }
 
 async function buildXlsxBytes(): Promise<Uint8Array> {
@@ -369,4 +395,120 @@ it("a_failed_completed_status_write_still_returns_the_download", async () => {
   expect(response.status).toBe(200);
   const bytes = new Uint8Array(await response.arrayBuffer());
   expect(new TextDecoder().decode(bytes.slice(0, 5))).toBe("%PDF-");
+});
+
+it("an_untouched_prefilled_text_widget_keeps_its_issuer_value", async () => {
+  const source = await prefillFixturePdf();
+  const session = sessionWithFields(source, [
+    {
+      id: "full_name",
+      label: "Full name",
+      type: "text",
+      required: false,
+      prompt: "What is your full name?",
+      kind: "text",
+      initialValue: "ISSUER VALUE",
+    },
+  ]);
+  vi.mocked(getFormSession).mockResolvedValueOnce(session);
+  vi.mocked(getSupabaseAdmin).mockReturnValueOnce(downloadFor(source));
+  const response = await GET(getRequest(), params);
+  expect(response.status).toBe(200);
+  expect(response.headers.get("X-Form-Export-Mode")).toBe("acroform");
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  const filled = await PDFDocument.load(bytes);
+  expect(filled.getForm().getTextField("full_name").getText()).toBe(
+    "ISSUER VALUE",
+  );
+});
+
+it("an_untouched_prechecked_checkbox_stays_checked", async () => {
+  const source = await prefillFixturePdf();
+  const session = sessionWithFields(source, [
+    {
+      id: "agree",
+      label: "Agree",
+      type: "text",
+      required: false,
+      prompt: "Do you agree?",
+      kind: "checkbox",
+      initialValue: true,
+    },
+  ]);
+  vi.mocked(getFormSession).mockResolvedValueOnce(session);
+  vi.mocked(getSupabaseAdmin).mockReturnValueOnce(downloadFor(source));
+  const response = await GET(getRequest(), params);
+  expect(response.status).toBe(200);
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  const filled = await PDFDocument.load(bytes);
+  expect(filled.getForm().getCheckBox("agree").isChecked()).toBe(true);
+});
+
+it("an_explicitly_blanked_prefilled_field_stays_blank", async () => {
+  const source = await prefillFixturePdf({ nameRequired: false });
+  const session = sessionWithFields(source, [
+    {
+      id: "full_name",
+      label: "Full name",
+      type: "text",
+      required: false,
+      prompt: "What is your full name?",
+      kind: "text",
+      initialValue: "ISSUER VALUE",
+      value: "",
+    },
+  ]);
+  vi.mocked(getFormSession).mockResolvedValueOnce(session);
+  vi.mocked(getSupabaseAdmin).mockReturnValueOnce(downloadFor(source));
+  const response = await GET(getRequest(), params);
+  expect(response.status).toBe(200);
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  const filled = await PDFDocument.load(bytes);
+  expect(filled.getForm().getTextField("full_name").getText() ?? "").toBe("");
+});
+
+it("a_required_untouched_field_with_an_initial_value_exports", async () => {
+  const source = await prefillFixturePdf();
+  const session = sessionWithFields(source, [
+    {
+      id: "full_name",
+      label: "Full name",
+      type: "text",
+      required: true,
+      prompt: "What is your full name?",
+      kind: "text",
+      initialValue: "ISSUER VALUE",
+    },
+  ]);
+  vi.mocked(getFormSession).mockResolvedValueOnce(session);
+  vi.mocked(getSupabaseAdmin).mockReturnValueOnce(downloadFor(source));
+  const response = await GET(getRequest(), params);
+  expect(response.status).toBe(200);
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  const filled = await PDFDocument.load(bytes);
+  expect(filled.getForm().getTextField("full_name").getText()).toBe(
+    "ISSUER VALUE",
+  );
+});
+
+it("a_required_untouched_field_with_an_empty_initial_is_rejected", async () => {
+  const source = await fixturePdf();
+  const session = sessionWithFields(source, [
+    {
+      id: "full_name",
+      label: "Full name",
+      type: "text",
+      required: true,
+      prompt: "What is your full name?",
+      kind: "text",
+      initialValue: "",
+    },
+  ]);
+  vi.mocked(getFormSession).mockResolvedValueOnce(session);
+  vi.mocked(getSupabaseAdmin).mockReturnValueOnce(downloadFor(source));
+  const response = await GET(getRequest(), params);
+  expect(response.status).toBe(422);
+  expect(await response.json()).toStrictEqual({
+    error: "MISSING_REQUIRED_VALUE",
+  });
 });

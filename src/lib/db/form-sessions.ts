@@ -10,6 +10,7 @@ import type { FormField, FormSession } from "@/lib/types";
 export type StoredFormField = FormField & {
   kind?: "text" | "checkbox" | "choice" | "signature";
   options?: string[];
+  initialValue?: string | boolean;
 };
 
 export type FormSessionRecord = {

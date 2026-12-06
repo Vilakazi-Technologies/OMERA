@@ -89,6 +89,10 @@ export async function GET(_req: Request, { params }: Params) {
     const answers: Record<string, string | boolean> = {};
     for (const field of session.fields) {
       const raw = (field as { value?: unknown }).value;
+      // Untouched fields (never supplied, not even as "") are omitted so
+      // fillPdfFields falls back to the widget's issuer prefill instead of
+      // clearing it. An explicit ""/false means the user blanked it.
+      if (raw === undefined) continue;
       if (field.kind === "checkbox") {
         answers[field.id] = raw === true || raw === "true";
       } else {
@@ -104,6 +108,7 @@ export async function GET(_req: Request, { params }: Params) {
         kind: field.kind ?? "text",
         required: field.required,
         options: field.options,
+        initialValue: field.initialValue,
       }));
       validateAnswerPatch(defs, answers);
     } catch (validationError) {
@@ -225,7 +230,9 @@ export async function GET(_req: Request, { params }: Params) {
         if (hybrid) {
           const widgetAnswers: Record<string, string | boolean> = {};
           for (const field of widgetFields) {
-            widgetAnswers[field.id] = answers[field.id];
+            if (Object.prototype.hasOwnProperty.call(answers, field.id)) {
+              widgetAnswers[field.id] = answers[field.id];
+            }
           }
           const filledWidgets = await fillPdfFields(
             original,
