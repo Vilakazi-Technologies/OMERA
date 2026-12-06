@@ -58,6 +58,7 @@ begin
        set request_count = v_count, updated_at = now()
      where user_id = p_user_id and feature = p_feature;
     return query select false, 0;
+    return;
   end if;
 
   update public.omera_request_counts
