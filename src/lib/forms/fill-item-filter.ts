@@ -315,5 +315,17 @@ export function askForFillItem(
   if (/^(SBD|MBD)\b/.test(human)) {
     return `Confirm you will attach the completed ${human}.`;
   }
+  if (/\b(qty|quantity|quantities)\b/i.test(human)) {
+    return `What quantity should I enter for ${human}?`;
+  }
+  if (/\bdate\b/i.test(human)) {
+    return `What date should I enter for ${human}?`;
+  }
+  if (/\b(number|no\.?|id)\b/i.test(human)) {
+    return `What number should I enter for ${human}?`;
+  }
+  if (/\b(price|amount|total)\b/i.test(human)) {
+    return `What amount should I enter for ${human}?`;
+  }
   return `What should I enter for ${human}?`;
 }
