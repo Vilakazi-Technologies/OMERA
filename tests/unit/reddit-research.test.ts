@@ -78,6 +78,30 @@ describe("reddit research", () => {
     expect(items[0].score >= items[items.length - 1].score).toBe(true);
   });
 
+  it("returns no items when no row matches the search terms", async () => {
+    mockPullPush(
+      [
+        {
+          id: "p2",
+          title: "Unrelated cooking recipe",
+          selftext: "Boil the pasta for ten minutes",
+          author: "cook",
+          score: 50,
+          subreddit: "cooking",
+          permalink: "/r/cooking/comments/p2/",
+          created_utc: 1700000000,
+        },
+      ],
+      [],
+    );
+    const items = await fetchRedditResearch(
+      "calculus integration assignment",
+      undefined,
+      { NODE_ENV: "test" },
+    );
+    expect(items).toEqual([]);
+  });
+
   it("returns an empty list when the mirror fails", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => {
       throw new Error("network down");

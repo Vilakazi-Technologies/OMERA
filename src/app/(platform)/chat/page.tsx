@@ -91,19 +91,23 @@ function ChatPageContent() {
     setLanguageId(lang);
   }, [searchParams, setLanguageId]);
 
-  function persistChatModel(id: string) {
+  const [chatModelId, setChatModelId] = useState(() => {
+    if (typeof window === "undefined") return OMERA_MODEL_ID;
+    return localStorage.getItem("omera-chat-model") ?? OMERA_MODEL_ID;
+  });
+  // Stable identity: ChatModelSelect refetches /api/ai/models whenever its
+  // onChange prop changes, and this page re-renders on every stream token.
+  const persistChatModel = useCallback((id: string) => {
     setChatModelId(id);
     try {
       localStorage.setItem("omera-chat-model", id);
     } catch {
       // ignore
     }
-  }
-  const [chatModelId, setChatModelId] = useState(() => {
-    if (typeof window === "undefined") return OMERA_MODEL_ID;
-    return localStorage.getItem("omera-chat-model") ?? OMERA_MODEL_ID;
-  });
+  }, []);
   const [streaming, setStreaming] = useState(false);
+  const [sending, setSending] = useState(false);
+  const sendingRef = useRef(false);
   const [streamingConvId, setStreamingConvId] = useState<string | null>(null);
   const [failedDraft, setFailedDraft] = useState<string | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -184,6 +188,8 @@ function ChatPageContent() {
       abortRef.current?.abort();
       setStreaming(false);
       setStreamingConvId(null);
+      setFailedDraft(null);
+      setSendError(null);
     }
     lastStreamConvRef.current = conversationId ?? null;
   }, [conversationId]);
@@ -225,7 +231,7 @@ function ChatPageContent() {
     assistantId: string,
     draftText: string,
     replyLanguageId: string | null,
-  ) {
+  ): Promise<boolean> {
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -240,7 +246,7 @@ function ChatPageContent() {
 
     try {
       for (let attempt = 0; attempt < CHAT_SEND_ATTEMPTS; attempt += 1) {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted) return false;
 
         const attemptAssistantId =
           attempt === 0 ? assistantId : crypto.randomUUID();
@@ -304,7 +310,7 @@ function ChatPageContent() {
             }
             throw error;
           });
-          if (controller.signal.aborted) return;
+          if (controller.signal.aborted) return false;
           if (!assistantText.trim()) {
             throw new Error("EMPTY_CHAT_REPLY");
           }
@@ -328,19 +334,38 @@ function ChatPageContent() {
               if (!controller.signal.aborted) setSaveError(SAVE_FAILED_MESSAGE);
             }
           }
-          return;
+          return true;
         } catch {
-          if (controller.signal.aborted) return;
-          updateConversation(convId, { messages: baseMessages });
+          if (controller.signal.aborted) return false;
           if (attempt < CHAT_SEND_ATTEMPTS - 1) {
+            updateConversation(convId, { messages: baseMessages });
             await sleep(350 * (attempt + 1));
             continue;
           }
+          // Final failure: keep a non-empty partial answer visible instead
+          // of discarding everything the user already read. A retry
+          // truncates back to the last user message, replacing the partial.
+          if (assistantText.trim().length > 0) {
+            updateConversation(convId, {
+              messages: [
+                ...baseMessages,
+                {
+                  id: attemptAssistantId,
+                  role: "assistant",
+                  content: assistantText,
+                  createdAt: timestamp(),
+                },
+              ],
+            });
+          } else {
+            updateConversation(convId, { messages: baseMessages });
+          }
           setSendError(chatFailureMessage(lastStatus, lastCode));
           setFailedDraft(draftText);
-          return;
+          return false;
         }
       }
+      return false;
     } finally {
       if (abortRef.current === controller) {
         abortRef.current = null;
@@ -351,84 +376,120 @@ function ChatPageContent() {
   }
 
   async function resumePendingReply() {
-    if (!conversation || streaming || !awaitingReply) return;
+    if (!conversation || streaming || sendingRef.current || !awaitingReply)
+      return;
     const lastUser = messages[messages.length - 1];
     if (!lastUser || lastUser.role !== "user") return;
-    await streamAssistant(
-      conversation.id,
-      messages,
-      crypto.randomUUID(),
-      lastUser.content,
-      languageExplicit ? languageId : null,
-    );
+    sendingRef.current = true;
+    setSending(true);
+    try {
+      await streamAssistant(
+        conversation.id,
+        messages,
+        crypto.randomUUID(),
+        lastUser.content,
+        languageExplicit ? languageId : null,
+      );
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
+    }
   }
 
   async function sendMessage(text: string, replyLanguageId: string | null) {
-    if (streaming) return;
+    // Synchronous ref guard: `streaming` state only flips once the stream
+    // starts, so a second send while conversation creation is still
+    // pending would otherwise slip through and double-post.
+    if (sendingRef.current || streaming) return;
+    sendingRef.current = true;
+    setSending(true);
+    try {
+      let convId = conversation?.id;
+      let baseMessages = messages;
+      let titleBase = conversation?.title ?? "New chat";
 
-    let convId = conversation?.id;
-    let baseMessages = messages;
-    let titleBase = conversation?.title ?? "New chat";
-
-    if (!convId) {
-      try {
-        convId = await ensureConversation();
-        baseMessages = [];
-        titleBase = "New chat";
-      } catch {
-        setSendError("Could not start a chat. Refresh the page and try again.");
-        setFailedDraft(text);
-        return;
+      if (!convId) {
+        try {
+          convId = await ensureConversation();
+          baseMessages = [];
+          titleBase = "New chat";
+        } catch {
+          setSendError(
+            "Could not start a chat. Refresh the page and try again.",
+          );
+          setFailedDraft(text);
+          return;
+        }
       }
-    }
 
-    const userMsg: ChatMessage = {
-      id: crypto.randomUUID(),
-      role: "user",
-      content: text,
-      createdAt: timestamp(),
-    };
+      const userMsg: ChatMessage = {
+        id: crypto.randomUUID(),
+        role: "user",
+        content: text,
+        createdAt: timestamp(),
+      };
 
-    const nextMessages = [...baseMessages, userMsg];
-    const title =
-      titleBase === "New chat" ? text.slice(0, 42) : titleBase;
+      const nextMessages = [...baseMessages, userMsg];
+      const title =
+        titleBase === "New chat" ? text.slice(0, 42) : titleBase;
 
-    updateConversation(convId, {
-      messages: nextMessages,
-      title,
-    });
+      updateConversation(convId, {
+        messages: nextMessages,
+        title,
+      });
 
-    if (persistence === "supabase") {
-      trackSave(() => persistMessage(convId, "user", text));
-      if (titleBase === "New chat") {
-        trackSave(() => persistConversationTitle(convId, title));
+      if (persistence === "supabase") {
+        trackSave(() => persistMessage(convId, "user", text));
+        if (titleBase === "New chat") {
+          trackSave(() => persistConversationTitle(convId, title));
+        }
       }
-    }
 
-    await streamAssistant(
-      convId,
-      nextMessages,
-      crypto.randomUUID(),
-      text,
-      replyLanguageId,
-    );
+      await streamAssistant(
+        convId,
+        nextMessages,
+        crypto.randomUUID(),
+        text,
+        replyLanguageId,
+      );
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
+    }
   }
 
   async function retrySend() {
-    if (!conversation || streaming) return;
+    if (!conversation || streaming || sendingRef.current) return;
     const draft = failedDraft;
     if (!draft) return;
+    // Replace any kept partial answer: truncate back to the last user
+    // message so the retry re-streams a full reply without duplicating
+    // the user's message.
+    let lastUserIndex = -1;
+    messages.forEach((m, index) => {
+      if (m.role === "user") lastUserIndex = index;
+    });
     const failedId = assistantIdRef.current;
-    const base = failedId
-      ? messages.filter((m) => m.id !== failedId)
-      : messages;
-    await streamAssistant(
-      conversation.id,
-      base,
-      crypto.randomUUID(),
-      draft,
-      languageExplicit ? languageId : null,
-    );
+    const base =
+      lastUserIndex >= 0
+        ? messages.slice(0, lastUserIndex + 1)
+        : failedId
+          ? messages.filter((m) => m.id !== failedId)
+          : messages;
+    sendingRef.current = true;
+    setSending(true);
+    try {
+      await streamAssistant(
+        conversation.id,
+        base,
+        crypto.randomUUID(),
+        draft,
+        languageExplicit ? languageId : null,
+      );
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
+    }
   }
 
   return (
@@ -453,10 +514,11 @@ function ChatPageContent() {
                 <button
                   key={s}
                   type="button"
+                  disabled={sending || streaming}
                   onClick={() =>
                     sendMessage(s, languageExplicit ? languageId : null)
                   }
-                  className="liquid rounded-full px-4 py-2 text-xs text-white/70 transition hover:text-white"
+                  className="liquid rounded-full px-4 py-2 text-xs text-white/70 transition hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {s}
                 </button>

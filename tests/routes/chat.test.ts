@@ -51,7 +51,10 @@ import { getConversation } from "@/lib/db/conversations";
 import { consumeQuota } from "@/lib/limits/consume-quota";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import { createXavaniChatStream, getXavaniConfig, xavaniReachable, xavaniResearchAvailable } from "@/lib/ai/xavani-client";
-import { buildWebResearchSystemContextBounded } from "@/lib/search/web-research";
+import {
+  buildWebResearchSystemContextBounded,
+  questionNeedsCurrentFacts,
+} from "@/lib/search/web-research";
 import { ApiError } from "@/lib/http/api-error";
 import { POST } from "@/app/api/chat/route";
 
@@ -176,6 +179,58 @@ describe("chat route", () => {
     const response = await POST(post(validBody()));
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({ error: "SERVICE_UNAVAILABLE" });
+  });
+
+  it("a_plain_question_skips_research_and_streams_immediately", async () => {
+    vi.mocked(questionNeedsCurrentFacts).mockReturnValue(false);
+    vi.mocked(buildWebResearchSystemContextBounded).mockClear();
+    vi.mocked(buildWebResearchSystemContextBounded).mockResolvedValue(
+      "research that must not run" as never,
+    );
+    const response = await POST(
+      post({
+        conversationId: CONVERSATION_ID,
+        messages: [{ role: "user", content: "Write a poem about the sea." }],
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect(
+      vi.mocked(buildWebResearchSystemContextBounded),
+    ).not.toHaveBeenCalled();
+    expect(mockCreateConfiguredChatStream).toHaveBeenCalled();
+    const streamArgs =
+      mockCreateConfiguredChatStream.mock.calls.at(-1) ?? [];
+    // No research context is injected for a plain question.
+    expect(streamArgs[4]).toBeNull();
+  });
+
+  it("a_current_facts_question_runs_bounded_research", async () => {
+    vi.mocked(questionNeedsCurrentFacts).mockReturnValue(true);
+    vi.mocked(buildWebResearchSystemContextBounded).mockClear();
+    vi.mocked(buildWebResearchSystemContextBounded).mockResolvedValue(
+      "live research context" as never,
+    );
+    const response = await POST(
+      post({
+        conversationId: CONVERSATION_ID,
+        messages: [
+          {
+            role: "user",
+            content: "What is the CIPC annual return fee in 2026?",
+          },
+        ],
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect(
+      vi.mocked(buildWebResearchSystemContextBounded),
+    ).toHaveBeenCalledWith(
+      "What is the CIPC annual return fee in 2026?",
+      expect.anything(),
+    );
+    const streamArgs =
+      mockCreateConfiguredChatStream.mock.calls.at(-1) ?? [];
+    expect(streamArgs[4]).toBe("live research context");
   });
 
   it.skip("a_valid_request_streams_sse_events", async () => {

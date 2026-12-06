@@ -38,7 +38,7 @@ export function shouldResearchOnGoogle(userMessage: string): boolean {
 }
 
 const CURRENT_FACT =
-  /\b(current|currently|latest|today|tonight|yesterday|this week|this month|this year|20[12]\d|fee|fees|price|prices|tariff|rate|rates|deadline|gazette|minister|sars|cipc|exchange rate|inflation|tender notice|who is|announced|right now|as of)\b/i;
+  /\b(current|currently|latest|today|tonight|yesterday|this week|this month|this year|20[12]\d|fee|fees|price|prices|tariff|rate|rates|deadline|gazette|minister|sars|cipc|exchange rate|inflation|tender notice|who is|announced|right now|as of|news|weather|forecast|score|election|rand|dollar)\b/i;
 
 /** True when the answer depends on facts that go stale (fees, dates, office-holders, prices). */
 export function questionNeedsCurrentFacts(userMessage: string): boolean {
@@ -166,7 +166,9 @@ export async function buildWebResearchSystemContext(
   signal?: AbortSignal,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<string | null> {
-  if (!shouldResearchOnGoogle(userMessage) && !questionNeedsCurrentFacts(userMessage)) {
+  // Bounded research only runs when the current-facts heuristic matches,
+  // so plain questions stream immediately instead of waiting on search.
+  if (!questionNeedsCurrentFacts(userMessage)) {
     return null;
   }
 
@@ -202,7 +204,7 @@ export async function buildWebResearchSystemContextBounded(
   requestSignal?: AbortSignal,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<string | null> {
-  if (!shouldResearchOnGoogle(userMessage) && !questionNeedsCurrentFacts(userMessage)) {
+  if (!questionNeedsCurrentFacts(userMessage)) {
     return null;
   }
 

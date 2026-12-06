@@ -32,6 +32,7 @@ import {
 import {
   authAppValue,
   authFixtureFns,
+  authFixtureState,
   resetAuthFixture,
 } from "../fixtures/authenticated-app";
 
@@ -56,6 +57,18 @@ function tokenStream(tokens: string[]): ReadableStream<Uint8Array> {
 function errorStream(): ReadableStream<Uint8Array> {
   return new ReadableStream<Uint8Array>({
     start(controller) {
+      controller.enqueue(sseBytes('data: {"error":"CHAT_UNAVAILABLE"}\n\n'));
+      controller.close();
+    },
+  });
+}
+
+function partialThenErrorStream(): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(
+        sseBytes('data: {"token":"Partial answer "}\n\n'),
+      );
       controller.enqueue(sseBytes('data: {"error":"CHAT_UNAVAILABLE"}\n\n'));
       controller.close();
     },
@@ -161,6 +174,74 @@ describe("chat page stream lifecycle", () => {
     await waitFor(() => {
       const calls = updateConversation.mock.calls as unknown[][];
       expect(JSON.stringify(calls)).toContain("All good");
+    });
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("a_failed_draft_banner_clears_when_switching_conversations", async () => {
+    const convA = {
+      id: "conv-a",
+      title: "New chat",
+      mode: "chat" as const,
+      messages: [],
+      updatedAt: 1,
+    };
+    const convB = { ...convA, id: "conv-b" };
+    resetAuthFixture({ conversations: [convA, convB], activeId: "conv-a" });
+    installFetchRouter(
+      async () => ({ ok: true, body: errorStream() }) as Response,
+    );
+    const { rerender } = render(<ChatPage />);
+    await sendDraft("Help me obtain my first customer.");
+    expect(
+      await screen.findByRole("button", { name: "Retry" }, { timeout: 5000 }),
+    ).toBeVisible();
+
+    (authFixtureState() as unknown as { activeId: string | null }).activeId =
+      "conv-b";
+    rerender(<ChatPage />);
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    });
+  });
+
+  it("a_partial_answer_is_kept_on_final_failure_and_replaced_on_retry", async () => {
+    installFetchRouter(
+      async () => ({ ok: true, body: partialThenErrorStream() }) as Response,
+    );
+    render(<ChatPage />);
+    await sendDraft("Help me price my service.");
+    await screen.findByRole("button", { name: "Retry" }, { timeout: 5000 });
+    await waitFor(() => {
+      expect(chatFetchCalls()).toHaveLength(3);
+    });
+
+    // Final failure keeps the partial assistant text instead of resetting
+    // the conversation back to the pre-stream base messages.
+    const calls = vi.mocked(updateConversation).mock.calls as unknown as Array<
+      [string, { messages: Array<{ role: string; content: string }> }]
+    >;
+    const lastPatch = calls[calls.length - 1]?.[1];
+    expect(lastPatch?.messages.at(-1)).toMatchObject({
+      role: "assistant",
+      content: "Partial answer ",
+    });
+
+    const retryButton = screen.getByRole("button", { name: "Retry" });
+    const callsBeforeRetry = calls.length;
+    installFetchRouter(
+      async () => ({ ok: true, body: tokenStream(["Full answer"]) }) as Response,
+    );
+    fireEvent.click(retryButton);
+    await waitFor(() => {
+      expect(chatFetchCalls()).toHaveLength(1);
+    });
+    await waitFor(() => {
+      const retryCalls = vi
+        .mocked(updateConversation)
+        .mock.calls.slice(callsBeforeRetry);
+      expect(JSON.stringify(retryCalls)).toContain("Full answer");
+      expect(JSON.stringify(retryCalls)).not.toContain("Partial answer");
     });
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
@@ -438,5 +519,40 @@ describe("new-chat creation guards", () => {
     expect(JSON.stringify(updateConversation.mock.calls)).toContain(
       "conv-created",
     );
+  });
+
+  it("a_second_send_while_creation_is_pending_is_a_no_op", async () => {
+    resetAuthFixture({
+      persistence: "supabase",
+      conversations: [],
+      activeId: null,
+    });
+    vi.mocked(persistMessage).mockResolvedValue(undefined);
+    vi.mocked(persistConversationTitle).mockResolvedValue(undefined);
+    vi.mocked(persistCompletedAnswer).mockResolvedValue(true);
+    const resolvers = pendingCreates();
+    installFetchRouter(
+      async () => ({ ok: true, body: tokenStream(["Hello back"]) }) as Response,
+    );
+    render(<ChatPage />);
+    await waitFor(() => {
+      expect(resolvers).toHaveLength(1);
+    });
+    const chip = screen.getByRole("button", {
+      name: /validate a business idea/i,
+    });
+    fireEvent.click(chip);
+    expect(chip).toBeDisabled();
+    fireEvent.click(chip);
+
+    resolvers.forEach((resolve) => resolve("conv-created"));
+    await waitFor(() => {
+      expect(chatFetchCalls()).toHaveLength(1);
+    });
+    expect(authFixtureFns.createConversation).toHaveBeenCalledTimes(1);
+    const userSaves = vi
+      .mocked(persistMessage)
+      .mock.calls.filter((call) => call[1] === "user");
+    expect(userSaves).toHaveLength(1);
   });
 });

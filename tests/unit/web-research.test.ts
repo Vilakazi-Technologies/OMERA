@@ -2,6 +2,7 @@ import { describe, expect, it, vi, afterEach } from "vitest";
 import {
   buildGoogleSearchQuery,
   buildWebResearchSystemContext,
+  buildWebResearchSystemContextBounded,
   formatWebResearchContext,
   questionNeedsCurrentFacts,
   shouldResearchOnGoogle,
@@ -28,6 +29,71 @@ describe("questionNeedsCurrentFacts", () => {
     expect(
       questionNeedsCurrentFacts("What is the CIPC annual return fee in 2026?"),
     ).toBe(true);
+  });
+
+  it("selects current-affairs signals and skips plain creative requests", () => {
+    expect(questionNeedsCurrentFacts("Write a poem about the sea.")).toBe(
+      false,
+    );
+    expect(
+      questionNeedsCurrentFacts("What is the weather forecast for Durban?"),
+    ).toBe(true);
+    expect(
+      questionNeedsCurrentFacts("Did the election move the dollar?"),
+    ).toBe(true);
+  });
+});
+
+describe("buildWebResearchSystemContextBounded gating", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("skips research entirely for a plain question", async () => {
+    const fetchMock = vi.fn(async () => Response.json({ data: [] }));
+    vi.stubGlobal("fetch", fetchMock);
+    const block = await buildWebResearchSystemContextBounded(
+      "Write a poem about the sea.",
+      undefined,
+      {
+        NODE_ENV: "test",
+        GOOGLE_SEARCH_API_KEY: "test-key",
+        GOOGLE_SEARCH_ENGINE_ID: "test-cx",
+      },
+    );
+    expect(block).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("runs research for a current-facts question", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("customsearch")) {
+          return Response.json({
+            items: [
+              {
+                title: "CIPC",
+                link: "https://www.cipc.co.za/fees",
+                snippet: "Annual return fee is R100",
+              },
+            ],
+          });
+        }
+        return Response.json({ data: [] });
+      }),
+    );
+    const block = await buildWebResearchSystemContextBounded(
+      "What is the CIPC annual return fee in 2026?",
+      undefined,
+      {
+        NODE_ENV: "test",
+        GOOGLE_SEARCH_API_KEY: "test-key",
+        GOOGLE_SEARCH_ENGINE_ID: "test-cx",
+      },
+    );
+    expect(block).toContain("https://www.cipc.co.za/fees");
   });
 });
 

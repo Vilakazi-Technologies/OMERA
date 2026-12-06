@@ -40,7 +40,7 @@ function termsFor(query: string): string[] {
 }
 
 function isRelevant(text: string, terms: string[]): boolean {
-  if (!terms.length) return true;
+  if (!terms.length) return false;
   const lower = text.toLowerCase();
   return terms.some((term) => lower.includes(term));
 }
@@ -148,7 +148,6 @@ export async function fetchRedditResearch(
     ]);
     const seen = new Set<string>();
     const items: RedditResearchItem[] = [];
-    const spare: RedditResearchItem[] = [];
     for (const [rows, kind] of [
       [posts, "post"] as const,
       [comments, "comment"] as const,
@@ -158,16 +157,16 @@ export async function fetchRedditResearch(
         const item = toItem(row, kind);
         if (!item || seen.has(item.url)) continue;
         seen.add(item.url);
+        // No generic-popular fallback: rows that match no search term are
+        // dropped, so an unmatched query returns [].
         if (!isRelevant(text, terms)) {
-          spare.push(item);
           continue;
         }
         items.push(item);
         if (items.length >= REDDIT_MAX_ITEMS) break;
       }
     }
-    const chosen = items.length ? items : spare;
-    return chosen.sort((a, b) => b.score - a.score).slice(0, REDDIT_MAX_ITEMS);
+    return items.sort((a, b) => b.score - a.score).slice(0, REDDIT_MAX_ITEMS);
   } finally {
     clearTimeout(timer);
   }

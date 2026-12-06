@@ -95,12 +95,11 @@ export async function POST(request: Request) {
       : false;
     // Xavani's contract keeps tools off, so its research flag does not fetch
     // pages. Current-fact questions always run Google and Reddit here, and
-    // those hits are what the reply must use.
+    // those hits are what the reply must use. Plain questions skip server
+    // research entirely so the first token is not blocked on search waits;
+    // the client schema default (webResearch=true) is unchanged.
     let webResearchContext: string | null = null;
-    if (
-      lastUser &&
-      (needsCurrentFacts || (webResearch && !researchOnXavani))
-    ) {
+    if (lastUser && needsCurrentFacts) {
       webResearchContext = await buildWebResearchSystemContextBounded(
         lastUser.content,
         request.signal,

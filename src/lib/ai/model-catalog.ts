@@ -121,8 +121,15 @@ export function resolveChatModelForRequest(
     return { provider, modelId: OMERA_MODEL_ID };
   }
 
-  const ext = EXTENSION_MODELS.find((m) => m.id === selection);
-  if (!ext?.available) {
+  // Catalog presence is the allowlist: the catalog is server-defined, so a
+  // slug listed in buildModelCatalog may be routed to on OpenRouter.
+  // Anything else collapses to the primary selection — including the chat
+  // page's third-retry slug (google/gemini-2.5-flash-lite), which is not a
+  // catalog entry. Xavani serves only the primary model.
+  const inCatalog = buildModelCatalog(env).models.some(
+    (m) => m.id === selection,
+  );
+  if (!inCatalog) {
     return { provider, modelId: OMERA_MODEL_ID };
   }
 
