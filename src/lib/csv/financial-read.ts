@@ -374,6 +374,16 @@ function seriesFor(
 
   const earliest = ordered[0];
   const latest = ordered[ordered.length - 1];
+  // An unorderable endpoint (e.g. a trailing "Total" row sorted last via
+  // +Infinity) must not support a direction claim, however the parseable
+  // middle points sorted among themselves.
+  if (
+    periodCol >= 0 &&
+    points.length > 1 &&
+    (earliest.key === null || latest.key === null)
+  ) {
+    periodOrderUnparseable = true;
+  }
   return {
     header: "",
     total: points.reduce((sum, point) => sum + point.value, 0),
@@ -404,10 +414,9 @@ function direction(
   if (!series || series.count < 2) return "single";
   if (series.periodOrderUnparseable) return "neutral";
   if (
-    series.earliestLabel &&
-    series.latestLabel &&
-    parsePeriodKey(series.earliestLabel) === null &&
-    parsePeriodKey(series.latestLabel) === null
+    (series.earliestLabel &&
+      parsePeriodKey(series.earliestLabel) === null) ||
+    (series.latestLabel && parsePeriodKey(series.latestLabel) === null)
   ) {
     return "neutral";
   }

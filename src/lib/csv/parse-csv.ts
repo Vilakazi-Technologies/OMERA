@@ -206,16 +206,26 @@ export function parseCsvNumber(value: string): number | null {
     }
   };
 
+  const stripOneTrailingPercent = () => {
+    if (!percentStripped && text.endsWith("%")) {
+      percentStripped = true;
+      text = text.slice(0, -1);
+    }
+  };
+
   stripLeadingSign();
+  // One trailing % is stripped BEFORE paren validation so a percent
+  // outside the parentheses ("(123)%") parses, while "(123)%%" still
+  // fails validation after its single strip. The post-paren call below
+  // handles a percent inside the parentheses ("(123%)"); the shared
+  // flag guarantees exactly one strip in total.
+  stripOneTrailingPercent();
   if (text.startsWith("(")) {
     if (!text.endsWith(")")) return null;
     negative = true;
     text = text.slice(1, -1);
   }
-  if (!percentStripped && text.endsWith("%")) {
-    percentStripped = true;
-    text = text.slice(0, -1);
-  }
+  stripOneTrailingPercent();
   stripTrailingMinus();
   stripLeadingSign();
   text = text.replace(PREFIX_CURRENCY, "");

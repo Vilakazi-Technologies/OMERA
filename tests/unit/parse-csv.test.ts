@@ -244,6 +244,20 @@ describe("parseCsvNumber", () => {
     expect(parseCsvNumber("-(1 234,56)")).toBe(-1234.56);
   });
 
+  it("reads an accounting-paren percent outside the parentheses once", () => {
+    expect(parseCsvNumber("(123)%")).toBe(-123);
+    expect(parseCsvNumber("(12,5)%")).toBe(-12.5);
+    expect(parseCsvNumber("-(123)%")).toBe(-123);
+    // Percent inside the parens keeps working, as before.
+    expect(parseCsvNumber("(123%)")).toBe(-123);
+  });
+
+  it("keeps double-percent and unterminated-paren forms null", () => {
+    expect(parseCsvNumber("(123)%%")).toBeNull();
+    expect(parseCsvNumber("12,5%%")).toBeNull();
+    expect(parseCsvNumber("(123")).toBeNull();
+  });
+
   it("reads leading-dot and trailing-dot forms", () => {
     expect(parseCsvNumber(".5")).toBe(0.5);
     expect(parseCsvNumber("5.")).toBe(5);

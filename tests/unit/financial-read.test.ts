@@ -171,6 +171,22 @@ describe("buildFinancialRead", () => {
     expect(read.headline.toLowerCase()).not.toMatch(/net profit is (up|down)/);
   });
 
+  it("makes no direction claim when the latest endpoint label is unparseable", () => {
+    const read = buildFinancialRead(
+      [
+        "Month,Cost of Sales,Gross Profit,Operating Expenses,Tax,Net Profit",
+        "Jan,6000,4000,1000,500,2500",
+        "Feb,6000,4000,1000,500,2000",
+        "Total,12000,8000,2000,1000,4500",
+      ].join("\n"),
+    );
+    const text = read.steps.join(" ");
+    expect(text).toContain("changed from");
+    expect(text).toContain("(Total)");
+    expect(text).not.toMatch(/\b(up|down|fell|rose|rising|falling)\b/i);
+    expect(read.headline.toLowerCase()).not.toMatch(/net profit is (up|down)/);
+  });
+
   it("keeps present-zero gross distinct from missing gross", () => {
     const read = buildFinancialRead(
       [
