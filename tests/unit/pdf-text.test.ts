@@ -23,6 +23,22 @@ it("classifies encrypted PDFs by exact message, name, and message text", () => {
   ).toBe("ENCRYPTED_PDF");
 });
 
+it("classifies pdf.js PasswordException shapes as encrypted", () => {
+  // Probe of the real encrypted fixture (unpdf/pdf.js): no password gives
+  // PasswordException "No password given" code 1; a wrong one gives
+  // "Incorrect Password" code 2. Both must stay ENCRYPTED_PDF.
+  for (const [message, code] of [
+    ["No password given", 1],
+    ["Incorrect Password", 2],
+  ] as const) {
+    const error = Object.assign(new Error(message), {
+      name: "PasswordException",
+      code,
+    });
+    expect(classifyPdfReadError(error)).toBe("ENCRYPTED_PDF");
+  }
+});
+
 it("classifies non-Error values as malformed, even encrypted-looking ones", () => {
   for (const value of [
     "ENCRYPTED_PDF",
@@ -189,6 +205,39 @@ it("keeps the parse error when the file is not a PDF", async () => {
   await expect(
     extractTextFromPdf(Buffer.from("Invalid PDF before cleanup rejection")),
   ).rejects.toThrow("MALFORMED_PDF");
+});
+
+// Encrypted fixture generated with qpdf 12 (AES-256, user password
+// "test1234", drawn label plus a full_name AcroForm field before encrypting).
+async function encryptedFixture(): Promise<Buffer> {
+  const { readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  return Buffer.from(
+    readFileSync(join(process.cwd(), "tests/fixtures/encrypted-form.pdf")),
+  );
+}
+
+it("rejects the encrypted fixture without a password as ENCRYPTED_PDF", async () => {
+  const { extractPdfDocument } = await import("@/lib/forms/pdf-text");
+  await expect(
+    extractPdfDocument(await encryptedFixture()),
+  ).rejects.toThrow("ENCRYPTED_PDF");
+});
+
+it("rejects the encrypted fixture with a wrong password as ENCRYPTED_PDF", async () => {
+  const { extractPdfDocument } = await import("@/lib/forms/pdf-text");
+  await expect(
+    extractPdfDocument(await encryptedFixture(), { password: "wrong" }),
+  ).rejects.toThrow("ENCRYPTED_PDF");
+});
+
+it("reads the encrypted fixture with the correct password", async () => {
+  const { extractPdfDocument } = await import("@/lib/forms/pdf-text");
+  const result = await extractPdfDocument(await encryptedFixture(), {
+    password: "test1234",
+  });
+  expect(result.text).toContain("Full name");
+  expect(result.totalPages).toBe(1);
 });
 
 it("destroys the screenshot parser after a render attempt", async () => {

@@ -184,6 +184,28 @@ it("reads every blank from a scan transcript instead of stopping at the first fi
   expect(doc.briefingText).toMatch(/housing tender/i);
 });
 
+it("threads a password into the vision screenshot call for encrypted scans", async () => {
+  const doc = textDoc("");
+  vi.mocked(screenshotPdfPages).mockResolvedValueOnce([
+    "data:image/png;base64,aaa",
+  ]);
+  vi.mocked(completeOpenRouterVisionJson).mockImplementationOnce(
+    async (_config, _system, _input, _images, parse) =>
+      parse({ subject: "A form.", transcript: "Name: ______", fields: [] }),
+  );
+  await readPdfApplication(PDF_BYTES, {
+    languageId: "eng",
+    document: doc,
+    password: "test1234",
+  });
+  expect(screenshotPdfPages).toHaveBeenCalledWith(
+    PDF_BYTES,
+    expect.any(Number),
+    expect.anything(),
+    { password: "test1234" },
+  );
+});
+
 it("vision_chunk_slug_collisions_stay_unique_across_chunks", async () => {
   vi.mocked(extractPdfDocument).mockResolvedValueOnce(textDoc(""));
   vi.mocked(screenshotPdfPages).mockResolvedValueOnce([

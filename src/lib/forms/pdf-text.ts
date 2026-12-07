@@ -9,12 +9,21 @@ export function classifyPdfReadError(error: unknown): "ENCRYPTED_PDF" | "MALFORM
   if (
     error.message === "ENCRYPTED_PDF" ||
     error.name === "EncryptedPDFError" ||
+    // pdf.js PasswordException: "No password given" (code 1) and
+    // "Incorrect Password" (code 2) — both mean ENCRYPTED_PDF to callers.
+    error.name === "PasswordException" ||
     /encrypt|password/i.test(error.message)
   ) {
     return "ENCRYPTED_PDF";
   }
   return "MALFORMED_PDF";
 }
+
+export type ExtractPdfOptions = {
+  maxPages?: number;
+  /** User password for an encrypted PDF; used only for this read, never stored. */
+  password?: string;
+};
 
 export type PdfPageText = {
   pageNumber: number;
@@ -58,6 +67,9 @@ type PdfTextItem = {
   width?: unknown;
 };
 
+/** X-starts within this many points belong to the same column. */
+const COLUMN_TOLERANCE_PT = 6;
+
 /** X-start/width from a pdf.js text item, or null when geometry is unusable. */
 function itemGeometry(item: PdfTextItem): { x: number; width: number } | null {
   const transform = item.transform;
@@ -71,11 +83,16 @@ function itemGeometry(item: PdfTextItem): { x: number; width: number } | null {
   const [, b, c, , x] = values as number[];
   // Rotated/diagonal text has no column layout to recover; keep it verbatim.
   if (Math.abs(b) > 0.5 || Math.abs(c) > 0.5) return null;
-  const width =
-    typeof item.width === "number" && Number.isFinite(item.width)
-      ? item.width
-      : 0;
-  return { x, width };
+  // Missing/NaN/non-positive widths make the span check vacuous, which
+  // would let prose-shaped lines convert; treat such geometry as unusable.
+  if (
+    typeof item.width !== "number" ||
+    !Number.isFinite(item.width) ||
+    item.width <= 0
+  ) {
+    return null;
+  }
+  return { x, width: item.width };
 }
 
 /**
@@ -85,12 +102,14 @@ function itemGeometry(item: PdfTextItem): { x: number; width: number } | null {
  * inserts wide synthetic space items between columns, and simply omits
  * empty cells, so the plain join loses both the columns and the blanks.
  *
- * A page (block) is tabular when at least 3 item x-starts cluster (6pt)
+ * A block is tabular when at least 3 item x-starts cluster (6pt)
  * on at least 2 lines and at least 2 lines occupy 2+ of those columns.
  * Only lines whose every content item sits in a shared column without
  * spanning into the next column are re-emitted as "cell | cell" lines
- * (empty cells preserved); every other line — and every non-tabular
- * page — keeps the exact original join, so prose stays byte-identical.
+ * (empty cells preserved) over their own block's recurring columns —
+ * stacked separator-free tables must never share a page-wide union.
+ * Every other line — and every non-tabular page — keeps the exact
+ * original join, so prose stays byte-identical.
  */
 function renderPdfPageText(rawItems: PdfTextItem[]): string {
   const items = rawItems.filter((item) => item.str != null);
@@ -138,7 +157,7 @@ function renderPdfPageText(rawItems: PdfTextItem[]): string {
       for (const cluster of clusters) {
         const center = cluster.sum / cluster.count;
         if (
-          Math.abs(point.x - center) <= 6 &&
+          Math.abs(point.x - center) <= COLUMN_TOLERANCE_PT &&
           (!best || Math.abs(point.x - center) < Math.abs(point.x - best.sum / best.count))
         ) {
           best = cluster;
@@ -184,7 +203,7 @@ function renderPdfPageText(rawItems: PdfTextItem[]): string {
       let nearest = Number.POSITIVE_INFINITY;
       shared.forEach((center, columnIndex) => {
         const distance = Math.abs(point.x - center);
-        if (distance <= 6 && distance < nearest) {
+        if (distance <= COLUMN_TOLERANCE_PT && distance < nearest) {
           nearest = distance;
           column = columnIndex;
         }
@@ -197,7 +216,7 @@ function renderPdfPageText(rawItems: PdfTextItem[]): string {
       if (
         next !== undefined &&
         point.width > 0 &&
-        point.x + point.width > next + 6
+        point.x + point.width > next + COLUMN_TOLERANCE_PT
       ) {
         clean = false;
         continue;
@@ -208,45 +227,93 @@ function renderPdfPageText(rawItems: PdfTextItem[]): string {
     return { clean: clean && hasContent, blank: !hasContent, occupied, columnOf };
   });
 
-  // Contiguous clean lines form a block; a block converts only when at
-  // least 2 of its lines occupy 2+ columns and 3+ columns recur within
-  // the block. Blank lines are transparent; anything else breaks it.
-  const convert = new Array<boolean>(lines.length).fill(false);
+  // Contiguous clean lines form a block, but separator-free stacked
+  // tables also abut: a line that introduces a new column while dropping
+  // an established one (present on 2+ lines of the current block) starts
+  // a new block. Blank lines are transparent; anything else breaks it.
+  // Each block then converts over its OWN recurring columns only — never
+  // the page-wide union, which would mislabel the second table's rows
+  // under the first table's headers downstream.
+  const emissionColumns = new Map<number, number[]>();
   let block: number[] = [];
+  let blockUnion = new Set<number>();
   const flushBlock = () => {
     if (!block.length) return;
-    const multiColumn = block.filter(
-      (lineIndex) => states[lineIndex]!.occupied.size >= 2,
-    ).length;
     const columnLines = new Map<number, number>();
     for (const lineIndex of block) {
       for (const column of states[lineIndex]!.occupied) {
         columnLines.set(column, (columnLines.get(column) ?? 0) + 1);
       }
     }
-    const recurring = [...columnLines.values()].filter((count) => count >= 2).length;
-    if (multiColumn >= 2 && recurring >= 3) {
-      for (const lineIndex of block) convert[lineIndex] = true;
+    // This block's columns, in x order: columns recurring within the
+    // block, plus any column on its first (header) line — a header-only
+    // column is still real, its cells below are simply all empty.
+    const firstLineOccupied = states[block[0]!]!.occupied;
+    const blockColumns = shared
+      .map((_, column) => column)
+      .filter(
+        (column) =>
+          (columnLines.get(column) ?? 0) >= 2 || firstLineOccupied.has(column),
+      );
+    const blockColumnSet = new Set(blockColumns);
+    const multiColumn = block.filter(
+      (lineIndex) =>
+        [...states[lineIndex]!.occupied].filter((column) =>
+          blockColumnSet.has(column),
+        ).length >= 2,
+    ).length;
+    if (blockColumns.length >= 3 && multiColumn >= 2) {
+      for (const lineIndex of block) {
+        // Lines using a column outside this block's columns cannot be
+        // placed without inventing cells; keep them verbatim.
+        const fitsBlock = [...states[lineIndex]!.occupied].every((column) =>
+          blockColumnSet.has(column),
+        );
+        if (fitsBlock) emissionColumns.set(lineIndex, blockColumns);
+      }
     }
     block = [];
+    blockUnion = new Set();
   };
   states.forEach((state, lineIndex) => {
     if (state.blank) return;
-    if (state.clean) {
-      block.push(lineIndex);
-    } else {
+    if (!state.clean) {
       flushBlock();
+      return;
     }
+    if (block.length) {
+      const established = new Set<number>();
+      for (const column of blockUnion) {
+        const linesSeen = block.filter((index) =>
+          states[index]!.occupied.has(column),
+        ).length;
+        if (linesSeen >= 2) established.add(column);
+      }
+      // Test against the established set, not the union: a transitional
+      // superset line (e.g. a totals row reaching into the next table's
+      // columns) must not make the next table's new column look old.
+      const introduces = [...state.occupied].some(
+        (column) => !established.has(column),
+      );
+      const dropsEstablished = [...established].some(
+        (column) => !state.occupied.has(column),
+      );
+      if (introduces && dropsEstablished) flushBlock();
+    }
+    block.push(lineIndex);
+    for (const column of state.occupied) blockUnion.add(column);
   });
   flushBlock();
-  if (!convert.some(Boolean)) return original;
+  if (!emissionColumns.size) return original;
 
   return lines
     .map((line, lineIndex) => {
-      if (!convert[lineIndex]) return originalSegment(line.items);
+      const columns = emissionColumns.get(lineIndex);
+      if (!columns) return originalSegment(line.items);
       const state = states[lineIndex]!;
-      const cells = shared.map(() => "");
-      const filled = shared.map(() => false);
+      const cellOfColumn = new Map(columns.map((column, cell) => [column, cell]));
+      const cells = columns.map(() => "");
+      const filled = columns.map(() => false);
       let pendingSpace = "";
       let lastColumn = -1;
       for (const index of line.items) {
@@ -255,7 +322,7 @@ function renderPdfPageText(rawItems: PdfTextItem[]): string {
           pendingSpace += text;
           continue;
         }
-        const column = state.columnOf.get(index)!;
+        const column = cellOfColumn.get(state.columnOf.get(index)!)!;
         if (filled[column] && lastColumn === column) cells[column] += pendingSpace;
         cells[column] += text;
         filled[column] = true;
@@ -278,13 +345,25 @@ function renderPdfPageText(rawItems: PdfTextItem[]): string {
  */
 export async function extractPdfDocument(
   buffer: Buffer,
-  maxPages = FORM_PDF_READ_PAGE_LIMIT,
+  maxPagesOrOptions: number | ExtractPdfOptions = FORM_PDF_READ_PAGE_LIMIT,
 ): Promise<PdfTextDocument> {
   ensurePdfJsDom();
+  const maxPages =
+    typeof maxPagesOrOptions === "number"
+      ? maxPagesOrOptions
+      : (maxPagesOrOptions.maxPages ?? FORM_PDF_READ_PAGE_LIMIT);
+  const password =
+    typeof maxPagesOrOptions === "object"
+      ? maxPagesOrOptions.password
+      : undefined;
   const data = Uint8Array.from(buffer);
   let pdf: Awaited<ReturnType<typeof getDocumentProxy>> | undefined;
   try {
-    pdf = await getDocumentProxy(data);
+    // unpdf's getDocumentProxy forwards DocumentInitParameters, so a
+    // user password decrypts for this read only (never stored/logged).
+    pdf = password
+      ? await getDocumentProxy(data, { password })
+      : await getDocumentProxy(data);
     // Page-count pre-check, then per-page extraction up to the limit
     // only: pages past FORM_PDF_READ_PAGE_LIMIT are never extracted.
     // The per-page join below replicates unpdf's getPageText exactly
@@ -325,18 +404,27 @@ export async function extractPdfDocument(
   }
 }
 
-export async function extractTextFromPdf(buffer: Buffer): Promise<string> {
-  return (await extractPdfDocument(buffer)).text;
+export async function extractTextFromPdf(
+  buffer: Buffer,
+  options?: ExtractPdfOptions,
+): Promise<string> {
+  return (await extractPdfDocument(buffer, options)).text;
 }
 
 async function screenshotOnce(
   bytes: Uint8Array,
   maxPages: number,
   pageNumbers?: number[],
+  password?: string,
 ): Promise<string[]> {
   ensurePdfJsDom();
   const { PDFParse } = await import("pdf-parse");
-  const parser = new PDFParse({ data: bytes });
+  // pdf-parse LoadParameters extends DocumentInitParameters, so the same
+  // user password decrypts for screenshots; omitted when not supplied.
+  const parser = new PDFParse({
+    data: bytes,
+    ...(password ? { password } : {}),
+  });
   try {
     const partial =
       pageNumbers
@@ -364,15 +452,21 @@ export async function screenshotPdfPages(
   bytes: Uint8Array,
   maxPages = FORM_VISION_MAX_PAGES,
   pageNumbers?: number[],
+  options?: { password?: string },
 ): Promise<string[]> {
   try {
-    const first = await screenshotOnce(bytes, maxPages, pageNumbers);
+    const first = await screenshotOnce(
+      bytes,
+      maxPages,
+      pageNumbers,
+      options?.password,
+    );
     if (first.length) return first;
   } catch {
     // Retry with the first N pages when targeted pages fail (odd page trees).
   }
   try {
-    return await screenshotOnce(bytes, maxPages, undefined);
+    return await screenshotOnce(bytes, maxPages, undefined, options?.password);
   } catch {
     return [];
   }

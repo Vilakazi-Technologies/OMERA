@@ -35,7 +35,7 @@ export function formErrorMessage(code: string | undefined, fallback: string): st
     case "REQUEST_TOO_LARGE":
       return `This PDF is larger than the ${FORM_PDF_FILE_LIMIT_MB} MB upload limit (the host may still block files above about 4.5 MB). Compress it or split the tender pack, then try again.`;
     case "ENCRYPTED_PDF":
-      return "This PDF is password-protected. Remove the password in your PDF app (unlock it), then upload the unlocked copy.";
+      return "This PDF is password-protected. Enter its password to read it — it's used only to read this file now and is never saved. If the password was wrong, check it and try again.";
     case "UNSUPPORTED_XFA":
       return XFA_FALLBACK_MESSAGE;
     case "FORM_INFERENCE_FAILED":
