@@ -92,9 +92,12 @@ it("describes a thin scan without naming any server configuration", () => {
 });
 
 it("keeps password, format, and size errors instructive", () => {
-  expect(formErrorMessage("ENCRYPTED_PDF", "fallback")).toMatch(
-    /remove the password|unlock/i,
-  );
+  // Password copy changed with the password prompt: enter it here instead
+  // of being told to remove it elsewhere; it is never saved, and a wrong
+  // password can simply be checked and retried.
+  expect(formErrorMessage("ENCRYPTED_PDF", "fallback")).toMatch(/password/i);
+  expect(formErrorMessage("ENCRYPTED_PDF", "fallback")).toMatch(/never saved/i);
+  expect(formErrorMessage("ENCRYPTED_PDF", "fallback")).toMatch(/wrong/i);
   expect(formErrorMessage("UNSUPPORTED_FORMAT", "fallback")).toMatch(
     /PDF.*Word.*Excel|Word document/i,
   );

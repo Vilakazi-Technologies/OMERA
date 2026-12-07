@@ -124,7 +124,12 @@ const INTERPRETED: StoredFormField[] = [
 
 function postPdf(
   bytes: Uint8Array,
-  options: { fileName?: string; mime?: string; languageId?: string } = {},
+  options: {
+    fileName?: string;
+    mime?: string;
+    languageId?: string;
+    password?: string;
+  } = {},
 ): Request {
   const form = new FormData();
   form.append(
@@ -134,6 +139,7 @@ function postPdf(
     }),
   );
   if (options.languageId) form.append("languageId", options.languageId);
+  if (options.password) form.append("password", options.password);
   return new Request("https://omera.example/api/forms/analyze", {
     method: "POST",
     body: form,
@@ -468,6 +474,72 @@ it("an_encrypted_pdf_is_rejected_without_inference", async () => {
   const response = await POST(postPdf(PDF_BYTES));
   expect(response.status).toBe(422);
   expect(await response.json()).toStrictEqual({ error: "ENCRYPTED_PDF" });
+  expect(vi.mocked(inferFormFieldsFromDocument)).not.toHaveBeenCalled();
+});
+
+it("an_encrypted_pdf_with_a_password_creates_a_flat_session_without_inspecting_or_echoing_it", async () => {
+  const PW = "S3cretPW-must-not-leak";
+  vi.mocked(extractPdfDocument).mockImplementation(
+    async (...args: unknown[]) => {
+      const opts = args[1] as { password?: string } | undefined;
+      if (opts?.password !== PW) throw new Error("ENCRYPTED_PDF");
+      return {
+        pages: [{ pageNumber: 1, text: "Full name: ______" }],
+        text: "Full name: ______",
+        totalPages: 1,
+        truncated: false,
+      };
+    },
+  );
+  vi.mocked(inferFormFieldsFromDocument).mockResolvedValueOnce(INTERPRETED);
+  const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const response = await POST(postPdf(PDF_BYTES, { password: PW }));
+  expect(response.status).toBe(201);
+  const bodyText = JSON.stringify(await response.json());
+  expect(bodyText).not.toContain(PW);
+  expect(spy.mock.calls.flat().map(String).join(" ")).not.toContain(PW);
+  spy.mockRestore();
+  expect(vi.mocked(inspectPdfFields)).not.toHaveBeenCalled();
+  expect(vi.mocked(extractPdfDocument)).toHaveBeenCalledWith(
+    expect.any(Buffer),
+    { password: PW },
+  );
+  expect(vi.mocked(inferFormFieldsFromDocument)).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({ password: PW }),
+  );
+  const created = vi.mocked(createFormSession).mock.calls[0][0] as {
+    documentKind: string;
+  };
+  expect(created.documentKind).toBe("flat");
+  expect(JSON.stringify(created)).not.toContain(PW);
+  expect(bucketState.uploaded).toHaveLength(1);
+});
+
+it("an_encrypted_pdf_without_a_password_is_422_from_extract", async () => {
+  vi.mocked(extractPdfDocument).mockRejectedValueOnce(
+    new Error("ENCRYPTED_PDF"),
+  );
+  const response = await POST(postPdf(PDF_BYTES));
+  expect(response.status).toBe(422);
+  expect(await response.json()).toStrictEqual({ error: "ENCRYPTED_PDF" });
+  expect(vi.mocked(inspectPdfFields)).not.toHaveBeenCalled();
+  expect(vi.mocked(inferFormFieldsFromDocument)).not.toHaveBeenCalled();
+});
+
+it("a_wrong_password_is_the_same_422_and_never_echoed", async () => {
+  const PW = "WrongPW-must-not-leak";
+  vi.mocked(extractPdfDocument).mockRejectedValueOnce(
+    new Error("ENCRYPTED_PDF"),
+  );
+  const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const response = await POST(postPdf(PDF_BYTES, { password: PW }));
+  expect(response.status).toBe(422);
+  const bodyText = JSON.stringify(await response.json());
+  expect(bodyText).toStrictEqual(JSON.stringify({ error: "ENCRYPTED_PDF" }));
+  expect(bodyText).not.toContain(PW);
+  expect(spy.mock.calls.flat().map(String).join(" ")).not.toContain(PW);
+  spy.mockRestore();
   expect(vi.mocked(inferFormFieldsFromDocument)).not.toHaveBeenCalled();
 });
 

@@ -9,12 +9,21 @@ export function classifyPdfReadError(error: unknown): "ENCRYPTED_PDF" | "MALFORM
   if (
     error.message === "ENCRYPTED_PDF" ||
     error.name === "EncryptedPDFError" ||
+    // pdf.js PasswordException: "No password given" (code 1) and
+    // "Incorrect Password" (code 2) — both mean ENCRYPTED_PDF to callers.
+    error.name === "PasswordException" ||
     /encrypt|password/i.test(error.message)
   ) {
     return "ENCRYPTED_PDF";
   }
   return "MALFORMED_PDF";
 }
+
+export type ExtractPdfOptions = {
+  maxPages?: number;
+  /** User password for an encrypted PDF; used only for this read, never stored. */
+  password?: string;
+};
 
 export type PdfPageText = {
   pageNumber: number;
@@ -278,13 +287,25 @@ function renderPdfPageText(rawItems: PdfTextItem[]): string {
  */
 export async function extractPdfDocument(
   buffer: Buffer,
-  maxPages = FORM_PDF_READ_PAGE_LIMIT,
+  maxPagesOrOptions: number | ExtractPdfOptions = FORM_PDF_READ_PAGE_LIMIT,
 ): Promise<PdfTextDocument> {
   ensurePdfJsDom();
+  const maxPages =
+    typeof maxPagesOrOptions === "number"
+      ? maxPagesOrOptions
+      : (maxPagesOrOptions.maxPages ?? FORM_PDF_READ_PAGE_LIMIT);
+  const password =
+    typeof maxPagesOrOptions === "object"
+      ? maxPagesOrOptions.password
+      : undefined;
   const data = Uint8Array.from(buffer);
   let pdf: Awaited<ReturnType<typeof getDocumentProxy>> | undefined;
   try {
-    pdf = await getDocumentProxy(data);
+    // unpdf's getDocumentProxy forwards DocumentInitParameters, so a
+    // user password decrypts for this read only (never stored/logged).
+    pdf = password
+      ? await getDocumentProxy(data, { password })
+      : await getDocumentProxy(data);
     // Page-count pre-check, then per-page extraction up to the limit
     // only: pages past FORM_PDF_READ_PAGE_LIMIT are never extracted.
     // The per-page join below replicates unpdf's getPageText exactly
@@ -325,18 +346,27 @@ export async function extractPdfDocument(
   }
 }
 
-export async function extractTextFromPdf(buffer: Buffer): Promise<string> {
-  return (await extractPdfDocument(buffer)).text;
+export async function extractTextFromPdf(
+  buffer: Buffer,
+  options?: ExtractPdfOptions,
+): Promise<string> {
+  return (await extractPdfDocument(buffer, options)).text;
 }
 
 async function screenshotOnce(
   bytes: Uint8Array,
   maxPages: number,
   pageNumbers?: number[],
+  password?: string,
 ): Promise<string[]> {
   ensurePdfJsDom();
   const { PDFParse } = await import("pdf-parse");
-  const parser = new PDFParse({ data: bytes });
+  // pdf-parse LoadParameters extends DocumentInitParameters, so the same
+  // user password decrypts for screenshots; omitted when not supplied.
+  const parser = new PDFParse({
+    data: bytes,
+    ...(password ? { password } : {}),
+  });
   try {
     const partial =
       pageNumbers
@@ -364,15 +394,21 @@ export async function screenshotPdfPages(
   bytes: Uint8Array,
   maxPages = FORM_VISION_MAX_PAGES,
   pageNumbers?: number[],
+  options?: { password?: string },
 ): Promise<string[]> {
   try {
-    const first = await screenshotOnce(bytes, maxPages, pageNumbers);
+    const first = await screenshotOnce(
+      bytes,
+      maxPages,
+      pageNumbers,
+      options?.password,
+    );
     if (first.length) return first;
   } catch {
     // Retry with the first N pages when targeted pages fail (odd page trees).
   }
   try {
-    return await screenshotOnce(bytes, maxPages, undefined);
+    return await screenshotOnce(bytes, maxPages, undefined, options?.password);
   } catch {
     return [];
   }

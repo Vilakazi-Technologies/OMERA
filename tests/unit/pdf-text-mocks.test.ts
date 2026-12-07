@@ -4,12 +4,16 @@ const mocks = vi.hoisted(() => ({
   getDocumentProxy: vi.fn(),
   getScreenshot: vi.fn(),
   parserDestroy: vi.fn(),
+  parserParams: [] as unknown[],
 }));
 
 vi.mock("@/lib/forms/pdfjs-dom", () => ({ ensurePdfJsDom: vi.fn() }));
 vi.mock("unpdf", () => ({ getDocumentProxy: mocks.getDocumentProxy }));
 vi.mock("pdf-parse", () => ({
   PDFParse: class {
+    constructor(params: unknown) {
+      mocks.parserParams.push(params);
+    }
     getScreenshot(...args: unknown[]) {
       return mocks.getScreenshot(...args);
     }
@@ -71,6 +75,7 @@ beforeEach(() => {
   mocks.getScreenshot.mockReset();
   mocks.parserDestroy.mockReset();
   mocks.parserDestroy.mockResolvedValue(undefined);
+  mocks.parserParams.length = 0;
 });
 
 describe("extractPdfDocument with mocked unpdf", () => {
@@ -275,6 +280,33 @@ describe("extractPdfDocument with mocked unpdf", () => {
     expect((await extractPdfDocument(Buffer.from(BYTES))).text).toBe("Kept text");
   });
 
+  it("passes a supplied password through to unpdf getDocumentProxy", async () => {
+    const pdf = fakePdf(1, [fakePage([{ str: "Unlocked text" }])]);
+    mocks.getDocumentProxy.mockResolvedValue(pdf);
+    const result = await extractPdfDocument(Buffer.from(BYTES), {
+      password: "test1234",
+    });
+    expect(result.text).toBe("Unlocked text");
+    expect(mocks.getDocumentProxy).toHaveBeenCalledWith(
+      expect.any(Uint8Array),
+      { password: "test1234" },
+    );
+  });
+
+  it.each([
+    ["No password given", 1],
+    ["Incorrect Password", 2],
+  ])("maps PasswordException %s (code %s) to ENCRYPTED_PDF", async (message, code) => {
+    const error = Object.assign(new Error(message), {
+      name: "PasswordException",
+      code,
+    });
+    mocks.getDocumentProxy.mockRejectedValue(error);
+    await expect(
+      extractPdfDocument(Buffer.from(BYTES), { password: "wrong" }),
+    ).rejects.toThrow("ENCRYPTED_PDF");
+  });
+
   it("calls a function destroy exactly once on success", async () => {
     const pdf = fakePdf(1, [fakePage([{ str: "Kept text" }])]);
     mocks.getDocumentProxy.mockResolvedValue(pdf);
@@ -357,6 +389,17 @@ describe("screenshotPdfPages with mocked pdf-parse", () => {
     mocks.getScreenshot.mockRejectedValue(new Error("always fails"));
     await expect(screenshotPdfPages(BYTES)).resolves.toEqual([]);
     expect(mocks.getScreenshot).toHaveBeenCalledTimes(2);
+  });
+
+  it("threads a password into the screenshot parser when supplied", async () => {
+    mocks.getScreenshot.mockResolvedValue({
+      pages: [{ dataUrl: "data:image/png;base64,PW" }],
+    });
+    const result = await screenshotPdfPages(BYTES, 10, [1], {
+      password: "test1234",
+    });
+    expect(result).toEqual(["data:image/png;base64,PW"]);
+    expect(mocks.parserParams).toEqual([{ data: BYTES, password: "test1234" }]);
   });
 
   it("returns [] when the retry after an empty first attempt throws", async () => {
