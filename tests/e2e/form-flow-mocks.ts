@@ -113,7 +113,12 @@ export async function mockFormFlow(
       const body = (request.postDataJSON() ?? {}) as {
         answers?: Record<string, string | boolean>;
         currentIndex?: number;
+        revision?: number;
       };
+      if (body.revision !== revision) {
+        await json(route, { error: "REVISION_CONFLICT" }, 409);
+        return;
+      }
       for (const [id, value] of Object.entries(body.answers ?? {})) {
         const field = fields.find((f) => f.id === id);
         if (field) field.value = String(value);
