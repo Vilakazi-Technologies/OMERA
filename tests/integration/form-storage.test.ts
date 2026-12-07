@@ -58,7 +58,10 @@ describe("form storage privacy", () => {
       `${integrationTarget}`.replace(/\/$/, "") +
         `/storage/v1/object/${FORMS_BUCKET}/${path}`,
     );
-    expect(response.status).toBe(401);
+    // Cloud Storage answers 401 to unauthenticated requests; the local
+    // stack answers 400 (masked as bucket-not-found). Either is a denial —
+    // the privacy property is denial + the canary never leaks (below).
+    expect([400, 401]).toContain(response.status);
     const body = await response.text();
     expect(body).not.toContain(canary);
   });
