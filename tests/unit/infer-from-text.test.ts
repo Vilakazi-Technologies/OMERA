@@ -42,6 +42,47 @@ it("does not turn RFP disqualification scraps into questions", () => {
   ]);
 });
 
+it("asks name and surname on a letter and drops a disqualification sentence", () => {
+  const fields = inferFieldsFromExtractedText(
+    [
+      "Dear Hiring Manager",
+      "Please accept this letter of introduction.",
+      "Name: ______",
+      "Surname: ______",
+      "The bid will be disqualified automatically if the letter is late.",
+    ].join("\n"),
+  );
+  expect(fields.map((field) => field.label)).toEqual(
+    expect.arrayContaining(["Name", "Surname"]),
+  );
+  expect(fields.map((field) => `${field.label} ${field.prompt}`).join(" ")).not.toMatch(
+    /disqualif/i,
+  );
+});
+
+it("reads labels separated by empty space on the same line", () => {
+  const fields = inferFieldsFromExtractedText("Name:          Surname:");
+  expect(fields.map((field) => field.label)).toEqual(
+    expect.arrayContaining(["Name", "Surname"]),
+  );
+});
+
+it("reads a label when a blank line sits above the dotted line", () => {
+  const fields = inferFieldsFromExtractedText(["Address", "", "____________________"].join("\n"));
+  expect(fields.map((field) => field.label)).toEqual(expect.arrayContaining(["Address"]));
+});
+
+it("walks every labeled blank instead of stopping after the first two", () => {
+  const lines = ["Housing tender returnable schedule"];
+  for (let index = 1; index <= 12; index += 1) {
+    lines.push(`Witness ${index} name: ______`);
+  }
+  lines.push("Failure to submit documents means the bid will be disqualified automatically.");
+  const fields = inferFieldsFromExtractedText(lines.join("\n"));
+  expect(fields).toHaveLength(12);
+  expect(fields.map((field) => field.label).join(" ")).not.toMatch(/disqualif/i);
+});
+
 it("reads a blank on the line under a short label", () => {
   const fields = inferFieldsFromExtractedText(
     ["Staff details", "Surname", "________________", "Signature", "________________"].join(
@@ -228,6 +269,220 @@ it("reads a long tender pack: spaced blanks, yes/no, and late SBD returnables", 
   expect(labels.some((label) => /SBD 9/i.test(label))).toBe(true);
   expect(fields.some((field) => field.kind === "signature")).toBe(true);
   expect(fields.find((field) => field.label === "Bidder name")?.prompt).toMatch(/Bidder name/i);
+});
+
+it("asks for empty cells under pipe-table column headers", () => {
+  const fields = inferFieldsFromExtractedText(
+    [
+      "Item | Qty | Unit price | Amount",
+      "Widget |  |  | ",
+      "Gadget | 3 | R 10.00 | R 30.00",
+      "Thing | 2 |  | ",
+    ].join("\n"),
+  );
+  const labels = fields.map((field) => field.label);
+  expect(labels).toEqual(
+    expect.arrayContaining([
+      "Widget — Qty",
+      "Widget — Unit price",
+      "Widget — Amount",
+      "Thing — Unit price",
+      "Thing — Amount",
+    ]),
+  );
+  // Filled cells and the filled row produce no table questions.
+  expect(labels).not.toContain("Widget — Item");
+  expect(labels).not.toContain("Thing — Qty");
+  expect(labels.some((label) => label.includes("Gadget"))).toBe(false);
+});
+
+it("produces no table fields when every pipe-table cell is filled", () => {
+  const fields = inferFieldsFromExtractedText(
+    [
+      "Item | Qty | Unit price | Amount",
+      "Gadget | 3 | R 10.00 | R 30.00",
+      "Widget | 1 | R 5.00 | R 5.00",
+    ].join("\n"),
+  );
+  expect(fields.map((field) => field.label)).toEqual([]);
+});
+
+it("labels an empty pipe-table cell by its column when the row has no text label", () => {
+  const fields = inferFieldsFromExtractedText(
+    ["Item | Qty | Unit price | Amount", " | 2 |  | R 5.00"].join("\n"),
+  );
+  const labels = fields.map((field) => field.label);
+  expect(labels).toContain("Unit price");
+  expect(labels).not.toContain("Qty");
+});
+
+it("asks for a trailing empty cell in a multi-space-separated table", () => {
+  const fields = inferFieldsFromExtractedText(
+    [
+      ["Item", "Qty", "Unit price", "Amount"].join("    "),
+      ["Widget", "3", "R 10.00", ""].join("    "),
+      ["Gadget", "2", "R 5.00", "R 10.00"].join("    "),
+    ].join("\n"),
+  );
+  const labels = fields.map((field) => field.label);
+  expect(labels).toContain("Widget — Amount");
+  expect(labels.some((label) => label.includes("Gadget"))).toBe(false);
+});
+
+it("asks spaced colon labels on one line instead of swallowing them as a table header", () => {
+  // Regression: "Name:    Surname:    City:" is 3 plausible cells, so the
+  // table pass registered it as a header and consumed it — [] came back.
+  const fields = inferFieldsFromExtractedText("Name:    Surname:    City:");
+  expect(fields.map((field) => field.label)).toEqual(
+    expect.arrayContaining(["Name", "Surname", "City"]),
+  );
+});
+
+it("registers a 2-of-4 colon header, mines its colon cells, and asks table empties", () => {
+  const fields = inferFieldsFromExtractedText(
+    ["Item | Qty: | Amount: | Note", "Widget |  |  | "].join("\n"),
+  );
+  const labels = fields.map((field) => field.label);
+  // Colon cells on the header line are mined as their own questions…
+  expect(labels).toEqual(expect.arrayContaining(["Qty", "Amount"]));
+  // …and the header still registers, so empty data cells are asked per column.
+  expect(labels).toEqual(
+    expect.arrayContaining(["Widget — Qty", "Widget — Amount", "Widget — Note"]),
+  );
+});
+
+it("finds signature blanks on the line after a spaced colon-label line", () => {
+  // Regression: the colon-label line became a bogus header, so the
+  // signature line was consumed as a fully-filled data row — [] came back.
+  const fields = inferFieldsFromExtractedText(
+    [
+      "Name:    Surname:    City:",
+      "Signature: ______    Date: ______    Witness: ______",
+    ].join("\n"),
+  );
+  expect(fields.map((field) => field.label)).toEqual(
+    expect.arrayContaining(["Name", "Surname", "City", "Signature", "Date", "Witness"]),
+  );
+  expect(fields.find((field) => field.label === "Signature")?.kind).toBe("signature");
+});
+
+it("restarts the table when a second header follows the first table's rows", () => {
+  const fields = inferFieldsFromExtractedText(
+    [
+      "Item | Qty | Amount",
+      "Widget |  | 5",
+      "Name | Date | Signature",
+      "Thing |  | ",
+    ].join("\n"),
+  );
+  const labels = fields.map((field) => field.label);
+  expect(labels).toContain("Widget — Qty");
+  // The second table's empties are labelled under the SECOND header, not the first.
+  expect(labels).toContain("Thing — Date");
+  expect(labels).toContain("Thing — Signature");
+  expect(labels).not.toContain("Thing — Qty");
+  expect(labels).not.toContain("Thing — Amount");
+});
+
+it("pins the stacked-table tradeoff: a fully-filled text row restarts the header", () => {
+  // Deliberate limitation: an all-filled, all-text data row is indistinguishable
+  // from a stacked table's header, so it restarts the header. That is preferred
+  // over silently labelling the second table's empties under the first header.
+  const fields = inferFieldsFromExtractedText(
+    [
+      "Item | Qty | Amount",
+      "Alice | Smith | Johannesburg",
+      "Widget |  | ",
+    ].join("\n"),
+  );
+  const labels = fields.map((field) => field.label);
+  expect(labels).toContain("Widget — Smith");
+  expect(labels).toContain("Widget — Johannesburg");
+  expect(labels).not.toContain("Widget — Qty");
+});
+
+it("keeps producing table fields after a bad-width row between good rows", () => {
+  const fields = inferFieldsFromExtractedText(
+    [
+      "Item | Qty | Unit price | Amount",
+      "Widget |  |  | ",
+      "Bad | row | with | extra | pipes",
+      "Thing | 2 |  | ",
+    ].join("\n"),
+  );
+  const labels = fields.map((field) => field.label);
+  expect(labels).toEqual(
+    expect.arrayContaining([
+      "Widget — Qty",
+      "Widget — Unit price",
+      "Widget — Amount",
+      "Thing — Unit price",
+      "Thing — Amount",
+    ]),
+  );
+});
+
+it("still finds a data row after a blank line under the header", () => {
+  const fields = inferFieldsFromExtractedText(
+    ["Item | Qty | Unit price | Amount", "", "Widget |  |  | "].join("\n"),
+  );
+  expect(fields.map((field) => field.label)).toEqual(
+    expect.arrayContaining(["Widget — Qty", "Widget — Unit price", "Widget — Amount"]),
+  );
+});
+
+it("pins trailing-pipe behavior: the 5-wide row is skipped, the next good row resumes", () => {
+  // Pinned: a trailing pipe makes the row 5 cells wide, so it is skipped for
+  // table purposes (no field for the spurious extra empty cell) while the
+  // header is retained and the following good row still produces fields.
+  const fields = inferFieldsFromExtractedText(
+    [
+      "Item | Qty | Unit price | Amount",
+      "Widget | 3 | R 10.00 | R 30.00 |",
+      "Thing |  |  | ",
+    ].join("\n"),
+  );
+  const labels = fields.map((field) => field.label);
+  expect(labels.some((label) => label.includes("Widget"))).toBe(false);
+  expect(labels).toEqual(
+    expect.arrayContaining(["Thing — Qty", "Thing — Unit price", "Thing — Amount"]),
+  );
+});
+
+it("recovers empty cells from a flat-PDF table by layout reconstruction", async () => {
+  // Previously pinned as a probe limitation (2026-12-06): the same fixture
+  // extracted as "Item Qty Unit price Amount\nWidget\nGadget 3 R 10.00
+  // R 30.00\nThing 2" with empty cells lost. pdf-text now clusters item
+  // x-starts and emits pipe-joined cells, so the table pass asks per cell.
+  const pdf = await PDFDocument.create();
+  const page = pdf.addPage([612, 792]);
+  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  const draw = (text: string, x: number, y: number) =>
+    page.drawText(text, { x, y, size: 12, font });
+  draw("Item", 40, 700);
+  draw("Qty", 200, 700);
+  draw("Unit price", 300, 700);
+  draw("Amount", 450, 700);
+  draw("Widget", 40, 670);
+  draw("Gadget", 40, 640);
+  draw("3", 200, 640);
+  draw("R 10.00", 300, 640);
+  draw("R 30.00", 450, 640);
+  draw("Thing", 40, 610);
+  draw("2", 200, 610);
+  const text = await extractTextFromPdf(Buffer.from(await pdf.save()));
+  expect(text).toBe(
+    "Item | Qty | Unit price | Amount\nWidget |  |  |\nGadget | 3 | R 10.00 | R 30.00\nThing | 2 |  |",
+  );
+  const fields = inferFieldsFromExtractedText(text);
+  expect(fields.map((field) => field.label)).toEqual(
+    expect.arrayContaining([
+      "Widget — Qty",
+      "Widget — Unit price",
+      "Thing — Unit price",
+      "Thing — Amount",
+    ]),
+  );
 });
 
 it("reads a generated flat PDF and lists the blanks", async () => {

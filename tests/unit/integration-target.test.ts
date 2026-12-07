@@ -1,5 +1,19 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("../integration/setup", () => ({
+  integrationTarget: "https://integration.supabase.co/",
+}));
+vi.mock("server-only", () => ({}));
+vi.mock("@/lib/supabase/admin", () => ({
+  getSupabaseAdmin: vi.fn(),
+}));
+vi.mock("@/lib/db/users", () => ({
+  createOmeraUserForAuthId: vi.fn(),
+}));
+
 import { validateIntegrationTarget } from "../integration/target";
+import { getSupabaseAdmin } from "@/lib/supabase/admin";
+import { deleteTestIdentity } from "../integration/identities";
 
 const productionUrl = "https://production.supabase.co";
 const testUrl = "https://integration.supabase.co";
@@ -109,6 +123,22 @@ describe("validateIntegrationTarget", () => {
     ).toBe("https://integration.supabase.co/");
   });
 
+  it("hard-denies the production project ref even when the declared production URL differs", () => {
+    const prodRef = "https://lpnlyethmoilqwoekvmc.supabase.co";
+    for (const declaredProd of [
+      productionUrl,
+      "https://somewhere-else.supabase.co",
+      "http://localhost:54321",
+    ]) {
+      expect(() => validateIntegrationTarget(declaredProd, prodRef)).toThrow(
+        /^ISOLATED_DATABASE_REQUIRED$/,
+      );
+      expect(() =>
+        validateIntegrationTarget(declaredProd, `${prodRef}/`),
+      ).toThrow(/^ISOLATED_DATABASE_REQUIRED$/);
+    }
+  });
+
   it("rejects the same loopback target through an alias", () => {
     expect(() =>
       validateIntegrationTarget(
@@ -116,5 +146,53 @@ describe("validateIntegrationTarget", () => {
         "http://127.0.0.1:54321",
       ),
     ).toThrow(/^ISOLATED_DATABASE_REQUIRED$/);
+  });
+});
+
+describe("deleteTestIdentity isolation guard", () => {
+  const identity = {
+    authUserId: "auth-1",
+    userId: "user-1",
+    email: "omera-itest-x@example.invalid",
+  };
+
+  it("refuses to delete when SUPABASE_URL is not the isolated target", async () => {
+    const original = process.env.SUPABASE_URL;
+    process.env.SUPABASE_URL = "https://lpnlyethmoilqwoekvmc.supabase.co";
+    try {
+      await expect(deleteTestIdentity(identity)).rejects.toThrow(
+        /^ISOLATED_DATABASE_REQUIRED$/,
+      );
+      expect(vi.mocked(getSupabaseAdmin)).not.toHaveBeenCalled();
+    } finally {
+      if (original === undefined) delete process.env.SUPABASE_URL;
+      else process.env.SUPABASE_URL = original;
+    }
+  });
+
+  it("deletes when SUPABASE_URL matches the isolated target", async () => {
+    const original = process.env.SUPABASE_URL;
+    process.env.SUPABASE_URL = "https://integration.supabase.co/";
+    const deletedUsers: string[] = [];
+    vi.mocked(getSupabaseAdmin).mockReturnValue({
+      from: () => ({
+        delete: () => ({ eq: async () => ({ error: null }) }),
+      }),
+      auth: {
+        admin: {
+          deleteUser: async (id: string) => {
+            deletedUsers.push(id);
+            return { error: null };
+          },
+        },
+      },
+    } as unknown as ReturnType<typeof getSupabaseAdmin>);
+    try {
+      await deleteTestIdentity(identity);
+      expect(deletedUsers).toEqual(["auth-1"]);
+    } finally {
+      if (original === undefined) delete process.env.SUPABASE_URL;
+      else process.env.SUPABASE_URL = original;
+    }
   });
 });

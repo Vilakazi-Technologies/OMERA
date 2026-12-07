@@ -2,7 +2,12 @@ import { readFile } from "node:fs/promises";
 import fontkit from "@pdf-lib/fontkit";
 import { PDFDocument } from "pdf-lib";
 import { expect, it } from "vitest";
-import { fillPdfFields, inspectPdfFields } from "@/lib/forms/pdf-fields";
+import {
+  countFieldCharacters,
+  fillPdfFields,
+  inspectPdfFields,
+  isPdfMaxLengthError,
+} from "@/lib/forms/pdf-fields";
 
 async function fixture() {
   const pdf = await PDFDocument.create();
@@ -336,7 +341,7 @@ it("keeps every input and font byte unchanged, including Uint8Array subview guar
   expect(pdf.getForm().getRadioGroup("method").getSelected()).toBe("Phone");
 });
 
-import { PDFArray, PDFDict, PDFHexString, PDFName } from "pdf-lib";
+import { PDFArray, PDFDict, PDFHexString, PDFName, PDFString } from "pdf-lib";
 
 it("preserves source AcroForm traversal instead of object-number order", async () => {
   const pdf = await PDFDocument.create();
@@ -410,6 +415,92 @@ it.each(["dropdown", "radio"] as const)("validates exact %s options before missi
 it.each(["\r", "\n", "\t", "Ṱhendo\r\nMuḓau\t00123"])("preserves stored layout controls %j", async (value) => {
   const form = await readFilled(await contractFixture(), { name: value });
   expect(form.getTextField("name").getText()).toBe(value);
+});
+
+it("counts field characters in code points", () => {
+  expect(countFieldCharacters("😀😀")).toBe(2);
+  expect(countFieldCharacters("e\u0301")).toBe(2);
+  expect(countFieldCharacters("abc")).toBe(3);
+});
+
+it("counts astral characters as one against maxLength in fill", async () => {
+  // maxLength precedes glyph rejection (existing order): two astral
+  // code points fit a limit of 2, then glyph validation rejects them.
+  // The bundled font has no astral glyphs (verified: charset max U+FFFF),
+  // so UNSUPPORTED_CHARACTER here proves the code-point count passed.
+  await expect(
+    fillPdfFields(
+      await contractFixture({ maxLength: 2, empty: true }),
+      { name: "😀😀" },
+      await fontFixture,
+    ),
+  ).rejects.toThrow("UNSUPPORTED_CHARACTER");
+  await expect(
+    fillPdfFields(
+      await contractFixture({ maxLength: 1, empty: true }),
+      { name: "😀😀" },
+      await fontFixture,
+    ),
+  ).rejects.toThrow("VALUE_TOO_LONG");
+});
+
+it("classifies a real pdf-lib max-length throw by message, not name", async () => {
+  // pdf-lib's transpiled ExceededMaxLengthError never sets this.name:
+  // a genuine setText throw has name/constructor "Error" and
+  // instanceof ExceededMaxLengthError === false (verified against the
+  // installed package). The message is the only reliable signal.
+  const pdf = await PDFDocument.create();
+  const page = pdf.addPage([400, 400]);
+  const field = pdf.getForm().createTextField("name");
+  field.setMaxLength(2);
+  field.addToPage(page, { x: 40, y: 300, width: 200, height: 20 });
+  let caught: unknown;
+  try {
+    field.setText("abc");
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(Error);
+  const err = caught as Error;
+  expect(err.name).toBe("Error");
+  expect(err.constructor.name).toBe("Error");
+  expect(err.message).toBe(
+    "Attempted to set text with length=3 for TextField with maxLength=2 and name=name",
+  );
+  expect(isPdfMaxLengthError(err)).toBe(true);
+});
+
+it("classifies fabricated max-length shapes and passes others through", () => {
+  // Real pdf-lib shape (name="Error", exact message prefix).
+  expect(
+    isPdfMaxLengthError(
+      new Error(
+        "Attempted to set text with length=4 for TextField with maxLength=2 and name=name",
+      ),
+    ),
+  ).toBe(true);
+  // Builds that do name the subclass still classify.
+  const named = new Error("anything");
+  named.name = "ExceededMaxLengthError";
+  expect(isPdfMaxLengthError(named)).toBe(true);
+  // Genuine non-max-length shapes pass through unchanged: the radio
+  // select TypeError, pdf-lib's *other* length error (thrown by
+  // setMaxLength, never by writing a value), generic errors, non-errors.
+  expect(
+    isPdfMaxLengthError(
+      new TypeError("`option` must be one of 'Email', but was actually 'nope'"),
+    ),
+  ).toBe(false);
+  expect(
+    isPdfMaxLengthError(
+      new Error(
+        "Attempted to set maxLength=1, which is less than 5, the length of this field's current value (name=name)",
+      ),
+    ),
+  ).toBe(false);
+  expect(isPdfMaxLengthError(new Error("boom"))).toBe(false);
+  expect(isPdfMaxLengthError("VALUE_TOO_LONG")).toBe(false);
+  expect(isPdfMaxLengthError(null)).toBe(false);
 });
 
 it("preserves maxLength precedence before glyph rejection", async () => {
@@ -536,7 +627,7 @@ it.each([false, true])("rejects a form with no supported fillable fields (ignore
 });
 
 it.each(["rich text", "editable dropdown", "multiselect dropdown", "option list"])(
-  "rejects real library %s fields", async (kind) => {
+  "skips a lone real library %s field, leaving no fillable fields", async (kind) => {
     const pdf = await PDFDocument.create();
     pdf.addPage([200, 200]);
     const form = pdf.getForm();
@@ -548,9 +639,170 @@ it.each(["rich text", "editable dropdown", "multiselect dropdown", "option list"
       if (kind === "editable dropdown") dropdown.enableEditing();
       else dropdown.enableMultiselect();
     }
-    await rejectBoth(await pdf.save(), "UNSUPPORTED_FIELD_TYPE");
+    await rejectBoth(await pdf.save(), "NO_FILLABLE_FIELDS");
   },
 );
+
+async function mixedToleranceFixture() {
+  const pdf = await PDFDocument.create();
+  const page = pdf.addPage([600, 800]);
+  const form = pdf.getForm();
+  const name = form.createTextField("name");
+  name.setText("Initial name");
+  name.addToPage(page, { x: 40, y: 700, width: 350, height: 24 });
+  const permission = form.createCheckBox("permission");
+  permission.addToPage(page, { x: 40, y: 650, width: 20, height: 20 });
+  const rich = form.createTextField("rich_notes");
+  // setText converts rich fields back to plain text, so enable rich
+  // formatting last or the fixture would not actually be rich-formatted.
+  rich.setText("Keep exactly");
+  rich.addToPage(page, { x: 40, y: 600, width: 350, height: 24 });
+  rich.enableRichFormatting();
+  const category = form.createDropdown("category");
+  category.addOptions(["A", "B"]);
+  category.enableMultiselect();
+  category.select("A");
+  category.addToPage(page, { x: 40, y: 550, width: 200, height: 24 });
+  return pdf.save();
+}
+
+it("inspects only supported fields from a mixed form, skipping rich text and multiselect", async () => {
+  const fields = await inspectPdfFields(await mixedToleranceFixture());
+  expect(fields.map((field) => field.id)).toEqual(["name", "permission"]);
+  expect(fields.map((field) => field.kind)).toEqual(["text", "checkbox"]);
+});
+
+it("fills supported fields in a mixed form and leaves unsupported values untouched", async () => {
+  const source = await mixedToleranceFixture();
+  const output = await fillPdfFields(
+    source,
+    { name: "Filled name", permission: true },
+    await fontFixture,
+  );
+  const form = (await PDFDocument.load(output)).getForm();
+  expect(form.getTextField("name").getText()).toBe("Filled name");
+  expect(form.getCheckBox("permission").isChecked()).toBe(true);
+  expect(form.getTextField("rich_notes").getText()).toBe("Keep exactly");
+  expect(form.getDropdown("category").getSelected()).toEqual(["A"]);
+});
+
+async function widgetParentFixture(options: {
+  widgetFieldType?: string;
+  widgetName?: string;
+  parent?: "dict" | "directString" | "refString";
+  parentFieldTypeWrong?: boolean;
+  parentTooltipWrong?: boolean;
+  widgetFieldTypeWrong?: boolean;
+} = {}) {
+  const pdf = await PDFDocument.create();
+  const page = pdf.addPage([600, 800]);
+  let parentValue: unknown;
+  if (options.parent === "directString") {
+    parentValue = PDFHexString.fromText("not a dict");
+  } else if (options.parent === "refString") {
+    parentValue = pdf.context.register(PDFString.of("not a dict"));
+  } else {
+    const parent = pdf.context.obj({ FT: PDFName.of("Tx") });
+    if (options.parentFieldTypeWrong) {
+      parent.set(PDFName.of("FT"), PDFString.of("Tx"));
+    }
+    parent.set(PDFName.of("T"), PDFHexString.fromText("parent.field"));
+    if (options.parentTooltipWrong) {
+      parent.set(PDFName.of("TU"), PDFName.of("NotText"));
+    } else {
+      parent.set(PDFName.of("TU"), PDFHexString.fromText("Parent label"));
+    }
+    parentValue = pdf.context.register(parent);
+  }
+  const widget: Record<string, unknown> = {
+    Type: PDFName.of("Annot"),
+    Subtype: PDFName.of("Widget"),
+    Rect: pdf.context.obj([40, 700, 240, 724]),
+    Parent: parentValue,
+    P: page.ref,
+  };
+  if (options.widgetFieldTypeWrong) widget.FT = PDFString.of("Tx");
+  else if (options.widgetFieldType) widget.FT = PDFName.of(options.widgetFieldType);
+  if (options.widgetName) widget.T = PDFHexString.fromText(options.widgetName);
+  const widgetRef = pdf.context.register(
+    pdf.context.obj(widget as never),
+  );
+  page.node.set(PDFName.of("Annots"), pdf.context.obj([widgetRef]));
+  pdf.getForm().acroForm.dict.set(PDFName.of("Fields"), pdf.context.obj([]));
+  return pdf.save();
+}
+
+it("reads FT/T/TU from a widget's Parent dict when the widget carries none itself", async () => {
+  const source = await widgetParentFixture();
+  // No AcroForm fields, so inspect must reach the page-widget path.
+  expect((await PDFDocument.load(source)).getForm().getFields()).toEqual([]);
+  expect(await inspectPdfFields(source)).toEqual([
+    expect.objectContaining({
+      id: "parent.field",
+      kind: "text",
+      widgetLabel: "Parent label",
+    }),
+  ]);
+});
+
+it("prefers a widget's own FT/T over its Parent dict's values", async () => {
+  const source = await widgetParentFixture({
+    widgetFieldType: "Btn",
+    widgetName: "own.field",
+  });
+  expect(await inspectPdfFields(source)).toEqual([
+    expect.objectContaining({ id: "own.field", kind: "checkbox" }),
+  ]);
+});
+
+it("tolerates a direct-string Parent on a widget with its own FT/T", async () => {
+  const source = await widgetParentFixture({
+    parent: "directString",
+    widgetFieldType: "Tx",
+    widgetName: "own.field",
+  });
+  expect((await PDFDocument.load(source)).getForm().getFields()).toEqual([]);
+  expect(await inspectPdfFields(source)).toEqual([
+    expect.objectContaining({ id: "own.field", kind: "text" }),
+  ]);
+});
+
+it("tolerates a ref-to-string Parent on a widget with its own FT/T", async () => {
+  const source = await widgetParentFixture({
+    parent: "refString",
+    widgetFieldType: "Tx",
+    widgetName: "own.field",
+  });
+  expect((await PDFDocument.load(source)).getForm().getFields()).toEqual([]);
+  expect(await inspectPdfFields(source)).toEqual([
+    expect.objectContaining({ id: "own.field", kind: "text" }),
+  ]);
+});
+
+it("tolerates wrong-typed FT/TU on the Parent dict when the widget carries its own FT/T", async () => {
+  const source = await widgetParentFixture({
+    parentFieldTypeWrong: true,
+    parentTooltipWrong: true,
+    widgetFieldType: "Tx",
+    widgetName: "own.field",
+  });
+  const fields = await inspectPdfFields(source);
+  expect(fields).toEqual([
+    expect.objectContaining({ id: "own.field", kind: "text" }),
+  ]);
+  expect(fields[0]?.widgetLabel).toBeUndefined();
+});
+
+it("skips a wrong-typed widget FT and falls back to the Parent dict FT/T", async () => {
+  const source = await widgetParentFixture({ widgetFieldTypeWrong: true });
+  expect(await inspectPdfFields(source)).toEqual([
+    expect.objectContaining({
+      id: "parent.field",
+      kind: "text",
+      widgetLabel: "Parent label",
+    }),
+  ]);
+});
 
 it("treats signature widgets as typed-name fields and draws on export", async () => {
   const pdf = await PDFDocument.create();

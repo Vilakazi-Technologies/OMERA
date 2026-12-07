@@ -39,14 +39,14 @@
 | Denial of service | upload or transcribe flood | quota on chat and CSV; rate limits on forms and transcribe | Partial |
 | Elevation of privilege | reading another user's session | ownership checks plus RLS | Mitigated |
 | Prompt injection | PDF label says "ignore instructions" | data-not-instructions rule in the prompt | Open until fixed |
-| Supply chain | vulnerable Next.js release | audit plus staged upgrade | Mitigated: 16.4.3 merged, audit clean |
+| Supply chain | vulnerable Next.js release | audit plus staged upgrade | Mitigated for Next.js (`next@16.4.6`); the current register in `dependency-audit.md` lists 3 transitive vulnerabilities |
 
 ## Findings
 
 | ID | Finding | Severity | Status |
 |---|---|---|---|
-| S1 | Next.js 16.2.12 advisories: 1 critical, 2 high | Critical | Fixed: `next@16.4.3`, audit clean |
-| S2 | No security headers and no CSP | High | Fixed |
+| S1 | Next.js 16.2.12 advisories: 1 critical, 2 high | Critical | Fixed for Next.js via `next@16.4.6`; 3 transitive vulnerabilities open per `dependency-audit.md` |
+| S2 | No security headers and no enforced CSP | High | Partial: security headers present; CSP is Report-Only (sent as `Content-Security-Policy-Report-Only`), not enforced |
 | S3 | Conversation writes skip the origin check | High | Fixed |
 | S4 | No rate limit on transcribe and form analysis | Medium | Fixed |
 | S5 | Store secret compare is not constant time | Low | Fixed |

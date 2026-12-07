@@ -8,6 +8,11 @@ import {
   updateConversationMeta,
 } from "@/lib/db/conversations";
 import { isSupabaseConfigured } from "@/lib/supabase/admin";
+import {
+  parseWithSchema,
+  patchConversationSchema,
+  readConversationJson,
+} from "@/lib/http/conversation-request";
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -61,7 +66,10 @@ export async function PATCH(req: Request, { params }: Params) {
     const { id } = await params;
     const existing = await getConversation(id, identity.userId);
     if (!existing) throw new ApiError("NOT_FOUND", 404);
-    const body = (await req.json()) as { title?: string };
+    const body = parseWithSchema(
+      patchConversationSchema,
+      await readConversationJson(req),
+    );
     if (body.title) await updateConversationMeta(id, { title: body.title });
     const conversation = await getConversation(id, identity.userId);
     return NextResponse.json({ conversation });

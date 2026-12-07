@@ -1,15 +1,17 @@
 import { expect, test } from "@playwright/test";
+import { signInClerkTestUser } from "./clerk-auth";
 
 const STREAM_BODY =
   'data: {"token":"Start with one paying customer."}\n\ndata: [DONE]\n\n';
 
 /**
- * Chat browser flow. BLOCKED until the Playwright binaries exist (gate
- * ENV-1): written but not run here, so no pass is claimed.
+ * Chat browser flow. Authenticated via the Clerk test harness
+ * (clerk-auth.ts); skips when no usable Clerk test keys are set.
  */
 test("chat completes a business request without vendor text or stuck controls", async ({
   page,
 }) => {
+  await signInClerkTestUser(page);
   await page.route("/api/auth/session", (route) =>
     route.fulfill({
       status: 200,
@@ -48,9 +50,12 @@ test("chat completes a business request without vendor text or stuck controls", 
   );
 
   await page.goto("/chat");
+  // The platform layout gates on Clerk useAuth restoring the session
+  // ("Loading Omera…" until then), which can exceed the 5s default on
+  // a cold /chat compile.
   await expect(
     page.getByRole("heading", { name: "What does your business need next?" }),
-  ).toBeVisible();
+  ).toBeVisible({ timeout: 30_000 });
   await page
     .getByRole("button", { name: "Help me obtain my first paying customer." })
     .click();

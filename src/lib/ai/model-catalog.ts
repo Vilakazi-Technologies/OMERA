@@ -67,13 +67,12 @@ export function buildModelCatalog(env: NodeJS.ProcessEnv = process.env): ModelCa
   const models: ModelCatalogEntry[] = [];
 
   if (provider === "xavani") {
-    const config = getXavaniConfig(env);
     models.push({
       id: OMERA_MODEL_ID,
       label: OMERA_PRIMARY_LABEL,
       kind: "primary",
       available: true,
-      description: `Xavani · ${config.model}`,
+      description: "Omera on Xavani",
     });
     for (const ext of EXTENSION_MODELS) {
       models.push({ ...ext, kind: "extension", available: false });
@@ -121,8 +120,18 @@ export function resolveChatModelForRequest(
     return { provider, modelId: OMERA_MODEL_ID };
   }
 
-  const ext = EXTENSION_MODELS.find((m) => m.id === selection);
-  if (!ext?.available) {
+  // Only an AVAILABLE catalog entry may be routed to on OpenRouter: the
+  // catalog is server-defined, but unavailable entries (extension previews
+  // the UI disables as "soon") must collapse to the primary selection —
+  // authenticated API clients must not be able to invoke not-launched
+  // premium slugs at server cost. Anything unavailable or unknown
+  // collapses too, including the chat page's third-retry slug
+  // (google/gemini-2.5-flash-lite), which is not a catalog entry. Xavani
+  // serves only the primary model.
+  const availableInCatalog = buildModelCatalog(env).models.some(
+    (m) => m.id === selection && m.available,
+  );
+  if (!availableInCatalog) {
     return { provider, modelId: OMERA_MODEL_ID };
   }
 

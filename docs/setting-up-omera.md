@@ -10,7 +10,7 @@ Do not treat an environment variable as verified until you test the service.
 
 ```
 Browser → Omera (Next.js) → Xavani API → AI provider (OpenRouter, OpenAI, etc.)
-                         → Supabase (auth + data)
+                         → Clerk (auth) + Supabase (data)
                          → Lelapa (voice only)
 ```
 
@@ -29,7 +29,7 @@ git pull origin feat/omera-integration
 git clone --branch feat/omera-api-mode https://github.com/enternovate/xavani-agent.git ..\xavani-agent
 ```
 
-- **Node.js 24.21.0** for Omera (`package.json` engines).
+- **Node.js 24.21.0** for Omera.
 - **Python 3.11** for Xavani (3.11 ≤ version &lt; 3.14).
 
 Windows helper: `.\scripts\setup-xavani-windows.ps1` (from repo root).
@@ -40,13 +40,15 @@ Supabase stores conversations, messages, request counts, form sessions, and
 private form objects. It does not handle sign-in. Clerk handles sign-in; see
 `docs/clerk-auth.md`.
 
-In **SQL Editor**, run all five migrations in order:
+In **SQL Editor**, run all migrations in `supabase/migrations/` in filename
+order — see the ordered list in
+[`docs/form-support.md` §Migrations](./form-support.md#migrations).
 
-1. `supabase/migrations/20261005100000_omera_platform.sql`
-2. `supabase/migrations/20261014090000_omera_identity.sql`
-3. `supabase/migrations/20261014091000_omera_request_limits.sql`
-4. `supabase/migrations/20261014092000_omera_form_documents.sql`
-5. `supabase/migrations/20261017000000_clerk_identity.sql`
+Verify afterwards:
+
+```sql
+select version from supabase_schema_migrations.schema_migrations order by version;
+```
 
 Copy from **Project Settings → API**:
 

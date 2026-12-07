@@ -7,6 +7,7 @@ const { mockCreateConfiguredChatStream } = vi.hoisted(() => ({
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/auth/require-identity", () => ({
   requireIdentity: vi.fn(),
+  isClerkUserId: (userId: string) => userId.startsWith("user_"),
 }));
 vi.mock("@/lib/auth/request-origin", () => ({
   requireRequestOrigin: vi.fn(),
@@ -19,6 +20,12 @@ vi.mock("@/lib/limits/consume-quota", () => ({
 }));
 vi.mock("@/lib/supabase/admin", () => ({
   getSupabaseAdmin: vi.fn(),
+  isSupabaseConfigured: () =>
+    Boolean(
+      process.env.SUPABASE_URL?.trim() &&
+        (process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
+          process.env.SUPABASE_SECRET_KEY?.trim()),
+    ),
 }));
 vi.mock("@/lib/ai/xavani-client", () => ({
   getXavaniConfig: vi.fn(),
@@ -29,9 +36,14 @@ vi.mock("@/lib/ai/xavani-client", () => ({
 }));
 vi.mock("@/lib/ai/chat-runtime", () => ({
   createConfiguredChatStream: mockCreateConfiguredChatStream,
+  resolveChatProvider: vi.fn(() =>
+    process.env.XAVANI_API_KEY ? "xavani" : null,
+  ),
+  researchHandledByXavani: vi.fn(() => false),
 }));
 vi.mock("@/lib/search/web-research", () => ({
   buildWebResearchSystemContextBounded: vi.fn(),
+  questionNeedsCurrentFacts: vi.fn(() => false),
 }));
 import { requireIdentity } from "@/lib/auth/require-identity";
 import { requireRequestOrigin } from "@/lib/auth/request-origin";
@@ -39,7 +51,10 @@ import { getConversation } from "@/lib/db/conversations";
 import { consumeQuota } from "@/lib/limits/consume-quota";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import { createXavaniChatStream, getXavaniConfig, xavaniReachable, xavaniResearchAvailable } from "@/lib/ai/xavani-client";
-import { buildWebResearchSystemContextBounded } from "@/lib/search/web-research";
+import {
+  buildWebResearchSystemContextBounded,
+  questionNeedsCurrentFacts,
+} from "@/lib/search/web-research";
 import { ApiError } from "@/lib/http/api-error";
 import { POST } from "@/app/api/chat/route";
 
@@ -132,6 +147,29 @@ describe("chat route", () => {
     expect(await response.json()).toEqual({ error: "REQUEST_TOO_LARGE" });
   });
 
+  it("cloud_chat_consumes_the_chat_feature_quota", async () => {
+    const env = process.env as Record<string, string | undefined>;
+    env["SUPABASE_URL"] = "https://supabase.example";
+    env["SUPABASE_SERVICE_ROLE_KEY"] = "test-service-key";
+    vi.mocked(requireIdentity).mockResolvedValue({
+      userId: "omera-user-1",
+      authUserId: "user_test_clerk",
+    });
+    try {
+      const response = await POST(post(validBody()));
+      expect(response.status).toBe(200);
+      expect(vi.mocked(consumeQuota)).toHaveBeenCalledWith(
+        expect.anything(),
+        "omera-user-1",
+        150,
+        "chat",
+      );
+    } finally {
+      delete env["SUPABASE_URL"];
+      delete env["SUPABASE_SERVICE_ROLE_KEY"];
+    }
+  });
+
   it("missing_configuration_returns_503", async () => {
     delete (process.env as Record<string, string | undefined>)["XAVANI_API_KEY"];
     delete (process.env as Record<string, string | undefined>)["XAVANI_BASE_URL"];
@@ -141,6 +179,58 @@ describe("chat route", () => {
     const response = await POST(post(validBody()));
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({ error: "SERVICE_UNAVAILABLE" });
+  });
+
+  it("a_plain_question_skips_research_and_streams_immediately", async () => {
+    vi.mocked(questionNeedsCurrentFacts).mockReturnValue(false);
+    vi.mocked(buildWebResearchSystemContextBounded).mockClear();
+    vi.mocked(buildWebResearchSystemContextBounded).mockResolvedValue(
+      "research that must not run" as never,
+    );
+    const response = await POST(
+      post({
+        conversationId: CONVERSATION_ID,
+        messages: [{ role: "user", content: "Write a poem about the sea." }],
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect(
+      vi.mocked(buildWebResearchSystemContextBounded),
+    ).not.toHaveBeenCalled();
+    expect(mockCreateConfiguredChatStream).toHaveBeenCalled();
+    const streamArgs =
+      mockCreateConfiguredChatStream.mock.calls.at(-1) ?? [];
+    // No research context is injected for a plain question.
+    expect(streamArgs[4]).toBeNull();
+  });
+
+  it("a_current_facts_question_runs_bounded_research", async () => {
+    vi.mocked(questionNeedsCurrentFacts).mockReturnValue(true);
+    vi.mocked(buildWebResearchSystemContextBounded).mockClear();
+    vi.mocked(buildWebResearchSystemContextBounded).mockResolvedValue(
+      "live research context" as never,
+    );
+    const response = await POST(
+      post({
+        conversationId: CONVERSATION_ID,
+        messages: [
+          {
+            role: "user",
+            content: "What is the CIPC annual return fee in 2026?",
+          },
+        ],
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect(
+      vi.mocked(buildWebResearchSystemContextBounded),
+    ).toHaveBeenCalledWith(
+      "What is the CIPC annual return fee in 2026?",
+      expect.anything(),
+    );
+    const streamArgs =
+      mockCreateConfiguredChatStream.mock.calls.at(-1) ?? [];
+    expect(streamArgs[4]).toBe("live research context");
   });
 
   it.skip("a_valid_request_streams_sse_events", async () => {

@@ -49,8 +49,14 @@ function mergeTranslated(
     prompt:
       translated.get(field.id)?.prompt ??
       `Please provide a value for ${field.id}.`,
-    kind: field.kind,
-    ...(field.options ? { options: field.options } : {}),
+    // An optionless choice can never accept an answer, so downgrade it
+    // to a free-text question (see fallbackFormFields).
+    kind:
+      field.kind === "choice" && !field.options?.length ? "text" : field.kind,
+    ...(field.options?.length ? { options: field.options } : {}),
+    ...(field.initialValue !== undefined
+      ? { initialValue: field.initialValue }
+      : {}),
   }));
 }
 

@@ -19,6 +19,19 @@ describe("extractPersonFromCsv", () => {
     expect(person.note).toBe("Using row 2.");
   });
 
+  it("reports the actual source row when title rows precede the header", () => {
+    const titled = [
+      "ACME Ltd,Annual Report 2026",
+      "Full name,ID number,Phone,Email",
+      "Andile Mushwana,8001015009087,0825550101,andile@example.com",
+    ].join("\n");
+    const person = extractPersonFromCsv(titled);
+    expect(person.values.fullName).toBe("Andile Mushwana");
+    // Title is source row 1, header row 2, the person row 3.
+    expect(person.sourceRow).toBe(3);
+    expect(person.note).toBe("Using row 3.");
+  });
+
   it("accepts semicolons and joins first name with surname", () => {
     const person = extractPersonFromCsv(
       ["First name;Surname;Cell;E-mail;Company name", "Ayanda;Vilakazi;0710000000;ayanda@vilatech.co.za;VILATECH"].join("\n"),

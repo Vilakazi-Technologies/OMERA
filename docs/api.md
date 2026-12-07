@@ -9,16 +9,16 @@ State-changing routes also require an exact `APP_ORIGIN` match. The guard test
 | `/api/health` | GET | public | no | none |
 | `/api/capabilities` | GET | public | no | none |
 | `/api/ai/models` | GET | public | no | none |
-| `/api/auth/session` | GET | public | no | none |
+| `/api/auth/session` | GET | authenticated | no | none |
 | `/api/chat` | POST | Clerk | yes | 256 KB body, 150 requests per user |
 | `/api/conversations` | GET, POST | Clerk | POST yes | 256 KB body |
 | `/api/conversations/[id]` | GET, PATCH, DELETE | Clerk | PATCH, DELETE yes | 256 KB body |
 | `/api/conversations/[id]/messages` | POST | Clerk | yes | 256 KB body |
 | `/api/csv/analyze` | POST | Clerk | yes | quota |
-| `/api/forms/analyze` | POST | Clerk | yes | 4.1 MB multipart, 10 per minute |
+| `/api/forms/analyze` | POST | Clerk | yes | 20.4 MB multipart, 10 per minute |
 | `/api/forms/sessions` | GET | Clerk | no | none |
 | `/api/forms/sessions/[id]` | GET, PATCH, DELETE | Clerk | PATCH, DELETE yes | revision check |
-| `/api/forms/sessions/[id]/export` | GET | Clerk | no | owned session only, 8 MB response |
+| `/api/forms/sessions/[id]/export` | GET | Clerk | no | owned session only, 24 MB response |
 | `/api/transcribe` | POST | Clerk | yes | 2.8 MB body, 20 per minute |
 | `/api/store/complete-json` | POST | gateway secret | no | allowlisted |
 | `/api/store/complete-vision-json` | POST | gateway secret | no | allowlisted |

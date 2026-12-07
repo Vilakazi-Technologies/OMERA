@@ -107,6 +107,59 @@ async function answer(text: string) {
   fireEvent.click(screen.getByRole("button", { name: "Send message" }));
 }
 
+async function downloadWithExportMode(mode: string | null) {
+  let patches = 0;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: unknown) => {
+      const target = String(url);
+      if (target.endsWith("/api/forms/analyze")) {
+        return jsonResponse(analyzePayload(), 201);
+      }
+      if (target.endsWith("/export")) {
+        return new Response(new TextEncoder().encode("%PDF-1.7 filled"), {
+          status: 200,
+          headers: {
+            "Content-Type": "application/pdf",
+            "Content-Disposition":
+              'attachment; filename="form-completed.pdf"',
+            ...(mode ? { "X-Form-Export-Mode": mode } : {}),
+          },
+        });
+      }
+      patches += 1;
+      return jsonResponse(
+        patches === 1
+          ? {
+              session: sessionPayload(1, { full_name: "Thendo" }).session,
+              revision: 2,
+            }
+          : {
+              session: sessionPayload(2, {
+                full_name: "Thendo",
+                city: "Thohoyandou",
+              }).session,
+              revision: 3,
+            },
+        200,
+      );
+    }),
+  );
+  URL.createObjectURL = vi.fn(() => "blob:mock-pdf") as unknown as typeof URL.createObjectURL;
+  URL.revokeObjectURL = vi.fn(() => undefined) as unknown as typeof URL.revokeObjectURL;
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(
+    () => undefined,
+  );
+  await upload();
+  await answer("Thendo");
+  await screen.findByText("Which city do you live in?");
+  await answer("Thohoyandou");
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Download completed PDF" }),
+  );
+  await screen.findByText("Your completed PDF has downloaded.");
+}
+
 beforeEach(() => {
   resetAuthFixture();
   vi.mocked(useApp).mockImplementation(() => authAppValue() as never);
@@ -207,6 +260,58 @@ describe("form page review flow", () => {
     expect(alert.textContent).toMatch(/ANALYZE_FAILED/);
     expect(alert.textContent).not.toMatch(/unlock/i);
     expect(alert.textContent).not.toMatch(/print/i);
+  });
+
+  it("asks for the password after ENCRYPTED_PDF and retries with it once", async () => {
+    const bodies: FormData[] = [];
+    let analyzes = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: unknown, init?: RequestInit) => {
+        if (String(url).endsWith("/api/forms/analyze")) {
+          analyzes += 1;
+          bodies.push(init?.body as FormData);
+          if (analyzes === 1) {
+            return jsonResponse({ error: "ENCRYPTED_PDF" }, 422);
+          }
+          return jsonResponse(analyzePayload(), 201);
+        }
+        throw new Error(`unexpected fetch: ${url}`);
+      }),
+    );
+    const { container } = render(<FormFillPage />);
+    await screen.findByText("Upload your form");
+    const input = container.querySelector(
+      'input[type="file"]',
+    ) as HTMLInputElement;
+    fireEvent.change(input, {
+      target: {
+        files: [
+          new File(["%PDF-1.7 encrypted"], "locked.pdf", {
+            type: "application/pdf",
+          }),
+        ],
+      },
+    });
+    // Inline password prompt in the upload step, with never-saved copy.
+    expect((await screen.findAllByText(/never saved/i)).length).toBeGreaterThanOrEqual(2);
+    const passwordInput = screen.getByLabelText(/password/i);
+    expect(passwordInput).toHaveAttribute("type", "password");
+    fireEvent.change(passwordInput, { target: { value: "test1234" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read document" }));
+    // Retried upload reaches the briefing; password state is cleared.
+    expect(
+      await screen.findByRole("button", { name: "Start filling" }),
+    ).toBeVisible();
+    expect(analyzes).toBe(2);
+    expect(bodies[0]?.get("password")).toBeNull();
+    expect(bodies[1]?.get("password")).toBe("test1234");
+    const retriedFile = bodies[1]?.get("file") as File;
+    expect(retriedFile.name).toBe("locked.pdf");
+    expect(screen.queryByLabelText(/password/i)).toBeNull();
+    expect(localStorage.getItem("omera-form-ref")).toContain("s-1");
+    const stored = localStorage.getItem("omera-form-ref") ?? "";
+    expect(stored).not.toContain("test1234");
   });
 
   it("shows briefing even when analyze omits a brief payload", async () => {
@@ -398,6 +503,16 @@ describe("form page review flow", () => {
     expect(screen.getByText("What this is about")).toBeVisible();
     expect(screen.getByText(/no fill-in blanks/i)).toBeVisible();
     expect(screen.getByText(/Omera read this document/i)).toBeVisible();
+    expect(
+      screen.getByText("No fill-in places were found in this document."),
+    ).toBeVisible();
+    expect(
+      screen.getByText(/letter or guidance document you can read above/i),
+    ).toBeVisible();
+    expect(
+      screen.getByText(/upload a fillable form to complete it/i),
+    ).toBeVisible();
+    expect(screen.getByText("What Omera read")).toBeVisible();
     expect(
       screen.queryByRole("button", { name: "Start filling" }),
     ).toBeNull();
@@ -641,5 +756,24 @@ describe("form page review flow", () => {
     expect((await screen.findAllByText("CSD number")).length).toBeGreaterThan(0);
     expect(screen.queryByText("What is your full name?")).toBeNull();
     expect(localStorage.getItem("omera-form-ref")).toContain("s-2");
+  });
+
+  it("tells_the_user_when_the_download_is_an_answers_document", async () => {
+    await downloadWithExportMode("answers-pdf");
+    expect(screen.getByText(/completed answers document/i)).toBeVisible();
+    expect(
+      screen.queryByText("Saved as a completed PDF — not a text summary."),
+    ).toBeNull();
+  });
+
+  it("tells_the_user_when_answers_pages_were_added_to_the_original", async () => {
+    await downloadWithExportMode("appendix");
+    expect(screen.getByText(/original pages plus/i)).toBeVisible();
+  });
+
+  it("keeps_the_filled_in_copy_for_an_in_place_fill", async () => {
+    await downloadWithExportMode("acroform");
+    expect(screen.getByText(/Saved as a completed PDF/i)).toBeVisible();
+    expect(screen.queryByText(/completed answers document/i)).toBeNull();
   });
 });

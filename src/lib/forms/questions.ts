@@ -41,14 +41,21 @@ export function activeQuestion(flow: QuestionFlow): ActiveQuestion | null {
   };
 }
 
-/** Record an answer and advance. The value is preserved, never inferred. */
+function recordedAnswer(rawValue: string | boolean): string | boolean {
+  if (typeof rawValue === "boolean") return rawValue;
+  // Legal-name pairing for registration answers is server-side (PATCH):
+  // the recorded legal name must never ship in the client bundle.
+  return preserveAnswer(rawValue);
+}
+
+/** Record an answer and advance. */
 export function answerQuestion(
   flow: QuestionFlow,
   rawValue: string | boolean,
 ): QuestionFlow {
   const field = flow.fields[flow.currentIndex];
   if (!field) throw new Error("NO_ACTIVE_QUESTION");
-  const value = typeof rawValue === "boolean" ? rawValue : preserveAnswer(rawValue);
+  const value = recordedAnswer(rawValue);
   return {
     ...flow,
     fields: flow.fields.map((entry, index) =>
@@ -80,7 +87,7 @@ export function editAnswer(
 ): QuestionFlow {
   const field = flow.fields[index];
   if (!field) throw new Error("UNKNOWN_QUESTION_INDEX");
-  const value = typeof rawValue === "boolean" ? rawValue : preserveAnswer(rawValue);
+  const value = recordedAnswer(rawValue);
   return {
     ...flow,
     fields: flow.fields.map((entry, position) =>

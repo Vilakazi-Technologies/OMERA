@@ -8,6 +8,7 @@ import { requireRequestOrigin } from "@/lib/auth/request-origin";
 import { requireIdentity } from "@/lib/auth/require-identity";
 import { usesCloudPersistence } from "@/lib/auth/cloud-persistence";
 import { consumeQuota } from "@/lib/limits/consume-quota";
+import { parseCsvText } from "@/lib/csv/parse-csv";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import { resolveChatProvider } from "@/lib/ai/chat-runtime";
 
@@ -47,7 +48,16 @@ export async function POST(request: Request) {
     if (!parsed.success) throw new ApiError("INVALID_REQUEST", 400);
 
     const fileName = parsed.data.fileName?.trim() || "sales-data.csv";
-    if (!fileName.toLowerCase().endsWith(".csv")) {
+    const lowerName = fileName.toLowerCase();
+    // The body is always CSV text (the client converts .xlsx before
+    // sending), so the extension is only a label and never touches the FS.
+    if (!lowerName.endsWith(".csv") && !lowerName.endsWith(".xlsx")) {
+      throw new ApiError("INVALID_REQUEST", 400);
+    }
+
+    // Validate the CSV is non-empty before spending quota on it.
+    const table = parseCsvText(parsed.data.csv);
+    if (table.headers.length === 0 || table.rows.length === 0) {
       throw new ApiError("INVALID_REQUEST", 400);
     }
 
@@ -56,6 +66,7 @@ export async function POST(request: Request) {
         getSupabaseAdmin(),
         identity.userId,
         CSV_ANALYZE_QUOTA,
+        "csv",
       );
       if (!quota.allowed) throw new ApiError(quota.code, 429);
     }

@@ -6,7 +6,6 @@ import {
   createFormSession,
   deleteFormSession,
   getFormSession,
-  updateFormSession,
 } from "@/lib/db/form-sessions";
 import {
   FORMS_BUCKET,
@@ -64,10 +63,16 @@ describe("form deletion", () => {
     });
     // The row must reference the uploaded object: deletion reports the
     // stored path, and export resolves the original bytes through it.
-    await updateFormSession(sessionAId, userA.userId, {
-      storagePath: pathA,
-      documentSha256: createHash("sha256").update(bytes).digest("hex"),
-    });
+    // Test setup backfills directly: the typed update API deliberately
+    // does not accept storagePath/documentSha256 (immutable metadata).
+    await admin
+      .from("omera_form_sessions")
+      .update({
+        storage_path: pathA,
+        document_sha256: createHash("sha256").update(bytes).digest("hex"),
+      })
+      .eq("id", sessionAId)
+      .eq("user_id", userA.userId);
     const sessionB = await createFormSession({
       userId: userB.userId,
       fileName: "delete-b.pdf",

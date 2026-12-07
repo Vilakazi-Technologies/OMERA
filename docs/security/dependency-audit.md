@@ -1,55 +1,84 @@
-# Dependency audit (2026-10-24)
+# Dependency audit (2026-12-06)
 
-`npm audit` reports **3 findings: 1 critical and 2 high**. All three resolve
-with `next@16.4.3`, a minor change inside the 16 line.
+Fresh `npm audit` run on 2026-12-06 reports **3 vulnerabilities: 1 critical,
+1 high, 1 low**. All three are transitive findings with a non-force fix
+available. This supersedes the 2026-10-24 register below in History.
 
-## Findings
+## Current advisories
 
-| Package | Severity | Advisories | Fix |
+| Package | Severity | Advisories | Fix availability |
 |---|---|---|---|
-| next | critical | GHSA-p293-qw3h-jr36 (RCE, Windows), GHSA-2xp9-vwfh-vxw4 (RCE, AVIF), GHSA-vcvr-r3jv-pc5j (RCE, next/og), GHSA-2464-fhr4-w9xw (RCE, SVG), GHSA-673q-mjm6-r5xr (RCE, use cache) | next@16.4.3 |
-| next | high | GHSA-cjq9-62q9-8jv4 (SSRF, image optimization), GHSA-p3m5-59mp-jv5r (DoS, server actions) | next@16.4.3 |
-| postcss (nested) | high | GHSA-6g55-p6wh-862q, GHSA-r28c-9q8g-f849 (source map file read) | next@16.4.3 |
-| sharp (nested) | high | GHSA-f88m-g3jw-g9cj, GHSA-rgj7-g3m4-5g8c, GHSA-wq5f-xc86-pv6w (libvips, libheif, librsvg) | next@16.4.3 |
+| cross-spawn 7.0.0 – 7.1.0 | critical | GHSA-ghv9-86vm-4v8m (command injection on Windows when spawning batch files), GHSA-m6qr-m48x-3xhh (argument injection on Windows via backslashes before a double quote), GHSA-w3gc-668g-rf8f (command injection on Windows when the command is not a plain program name or path) | Fix available via `npm audit fix` (non-force) |
+| ws 8.0.0 – 8.22.2 | high | GHSA-37g9-w4hg-h9qr (memory exhaustion DoS via unbounded automatic pong responses) | Fix available via `npm audit fix` (non-force) |
+| minimatch 11.0.6 – 11.0.9 | low | GHSA-3924-r96c-gp9w (proto key bypasses cache-key weighting in minimatch's shared matcher cache) | Fix available via `npm audit fix` (non-force) |
 
-## Exposure
+The minimatch copy is nested under
+`@typescript-eslint/typescript-estree` (dev tooling). The other two are
+transitive dependencies, not direct dependencies.
 
-Omera does not use `next/og`, AVIF optimization, `use cache`, or self-hosted
-ISR. The advisory code is still present in the runtime. A critical advisory on a
-server that holds the Supabase service role key is urgent even when the feature
-is unused.
+## Raw audit summary (verbatim)
 
-## Plan
+```text
+# npm audit report
 
-1. Branch `security/next-16.4.3`.
-2. `npm install next@16.4.3 eslint-config-next@16.4.3`.
-3. Run lint, typecheck, the full suite, and the build.
-4. Confirm `npm audit` reports no high or critical findings.
-5. Owner approval, then merge.
+cross-spawn  7.0.0 - 7.1.0
+Severity: critical
+cross-spawn: Command injection on Windows when spawning batch files - https://github.com/advisories/GHSA-ghv9-86vm-4v8m
+cross-spawn: Argument injection on Windows via backslashes before a double quote - https://github.com/advisories/GHSA-m6qr-m48x-3xhh
+cross-spawn: Command injection on Windows when the command is not a plain program name or path - https://github.com/advisories/GHSA-w3gc-668g-rf8f
+fix available via `npm audit fix`
+node_modules/cross-spawn
 
-## Verification
+minimatch  11.0.6 - 11.0.9
+minimatch: Proto Key Bypasses Cache-Key Weighting in minimatch's Shared Matcher Cache - https://github.com/advisories/GHSA-3924-r96c-gp9w
+fix available via `npm audit fix`
+node_modules/@typescript-eslint/typescript-estree/node_modules/minimatch
 
-```bash
-cd ~/OMERA
-npm audit --omit=dev
-npm run typecheck
-npm run test -- --maxWorkers=1
-npm run build
+ws  8.0.0 - 8.22.2
+Severity: high
+ws: Memory exhaustion DoS via unbounded automatic pong responses - https://github.com/advisories/GHSA-37g9-w4hg-h9qr
+fix available via `npm audit fix`
+node_modules/ws
+
+3 vulnerabilities (1 low, 1 high, 1 critical)
+
+To address all issues, run:
+  npm audit fix
 ```
 
-Expected: audit clean, typecheck clean, 671 tests pass, build succeeds.
+## Next.js posture
 
-## Current posture (2026-10-24, after the upgrade)
+`next` is already at **16.4.6** in `package.json` (bumped in commit
+`984daa9`, "chore(deps): bump next to 16.4.6 for security advisories"). The
+advisories in the earlier register that pointed at older Next.js versions are
+resolved: this fresh audit lists **no** `next`, `postcss`, or `sharp`
+findings. That is verified by the audit output above, not assumed from the
+version pin.
 
-- `next@16.4.3` and `eslint-config-next@16.4.3` are merged.
-- `npm audit` reports **0 vulnerabilities**.
-- Gates: lint 0 errors (5 warnings), typecheck clean, 671 tests passed, build
-  succeeds.
-- The live header check needs a deployed build with production Clerk env. It is
-  a deploy gate, not a code gate.
+## Spreadsheet reading dependency
+
+SheetJS (`xlsx`) was rejected for `.xlsx` reading: its advisories had no fix
+available at decision time. Spreadsheet reading uses **JSZip** instead
+(`src/lib/csv/read-spreadsheet.ts`, `jszip` in `package.json`); no `xlsx`
+package is installed.
+
+## Owner-gated next step
+
+`npm audit fix` (non-force) is available for all three current findings —
+apply it on an isolated branch with the full gate (lint, typecheck, full
+test suite, build, then a fresh `npm audit`) and owner sign-off, per
+[`dependency-policy.md`](./dependency-policy.md). No `npm audit fix --force`
+without approval. This register does **not** claim zero vulnerabilities.
 
 ## History
 
-The earlier position recorded 3 findings (1 critical, 2 high) on
-`next@16.2.12`. The upgrade was staged on `security/next-16.4.3` and merged into
-`feat/omera-integration` after the owner approved it. No force fix was used.
+- 2026-10-24: register recorded 3 findings (1 critical, 2 high) on
+  `next@16.2.12`, all resolving with `next@16.4.3`; the upgrade was staged on
+  `security/next-16.4.3` and merged into `feat/omera-integration` after owner
+  approval (no force fix). The posture note at that time recorded
+  `npm audit` reporting 0 vulnerabilities — that was true for that run and is
+  superseded by the 2026-12-06 register above.
+- 2026-11-21: commit `984daa9` bumped `next` to 16.4.6 for security
+  advisories.
+- 2026-12-06: fresh `npm audit` reports 3 vulnerabilities (cross-spawn
+  critical, ws high, minimatch low); see Current advisories above.

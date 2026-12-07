@@ -3,6 +3,7 @@ import {
   formErrorMessage,
   formUploadFailure,
   NO_FILL_IN_PLACES_MESSAGE,
+  scanNeedsVisionMessage,
 } from "@/lib/forms/form-errors";
 
 it("never mentions AcroForm or fillable jargon", () => {
@@ -48,6 +49,13 @@ it("keeps scan, password, size, AI, storage, and sign-in as distinct copy", () =
   expect(signIn).toMatch(/sign in/i);
 });
 
+it("aligns XFA copy with the questions-and-answers fallback", () => {
+  const message = formErrorMessage("UNSUPPORTED_XFA", "fallback");
+  expect(message).toMatch(/cannot fill in place/i);
+  expect(message).toMatch(/answers pages/i);
+  expect(message).not.toMatch(/Export it as a regular PDF/i);
+});
+
 it("maps HTML platform failures to a real code instead of the old combined fallback", () => {
   expect(formUploadFailure(413, {}).code).toBe("FILE_TOO_LARGE");
   expect(formUploadFailure(504, {}).code).toBe("ANALYZE_TIMEOUT");
@@ -72,6 +80,28 @@ it("uses a human fallback without fillable jargon", () => {
   expect(formErrorMessage("WEIRD", "Omera could not finish this upload.")).toBe(
     "Omera could not finish this upload.",
   );
+});
+
+it("describes a thin scan without naming any server configuration", () => {
+  const message = scanNeedsVisionMessage();
+  expect(message).not.toMatch(/OPENROUTER_API_KEY|_API_KEY|env/i);
+  expect(message).toMatch(/scan/i);
+  expect(message).toMatch(/text layer|too thin/i);
+  expect(message).toMatch(/clearer|original/i);
+  expect(message).not.toMatch(/can't be read|cannot be read|format not accepted/i);
+});
+
+it("keeps password, format, and size errors instructive", () => {
+  // Password copy changed with the password prompt: enter it here instead
+  // of being told to remove it elsewhere; it is never saved, and a wrong
+  // password can simply be checked and retried.
+  expect(formErrorMessage("ENCRYPTED_PDF", "fallback")).toMatch(/password/i);
+  expect(formErrorMessage("ENCRYPTED_PDF", "fallback")).toMatch(/never saved/i);
+  expect(formErrorMessage("ENCRYPTED_PDF", "fallback")).toMatch(/wrong/i);
+  expect(formErrorMessage("UNSUPPORTED_FORMAT", "fallback")).toMatch(
+    /PDF.*Word.*Excel|Word document/i,
+  );
+  expect(formErrorMessage("FILE_TOO_LARGE", "fallback")).toMatch(/20 MB/);
 });
 
 it("briefs a document honestly when there are no fill-in places", () => {

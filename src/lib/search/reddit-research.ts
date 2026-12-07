@@ -40,7 +40,7 @@ function termsFor(query: string): string[] {
 }
 
 function isRelevant(text: string, terms: string[]): boolean {
-  if (!terms.length) return true;
+  if (!terms.length) return false;
   const lower = text.toLowerCase();
   return terms.some((term) => lower.includes(term));
 }
@@ -154,10 +154,14 @@ export async function fetchRedditResearch(
     ]) {
       for (const row of rows) {
         const text = `${row.title ?? ""} ${row.selftext ?? row.body ?? ""}`;
-        if (!isRelevant(text, terms)) continue;
         const item = toItem(row, kind);
         if (!item || seen.has(item.url)) continue;
         seen.add(item.url);
+        // No generic-popular fallback: rows that match no search term are
+        // dropped, so an unmatched query returns [].
+        if (!isRelevant(text, terms)) {
+          continue;
+        }
         items.push(item);
         if (items.length >= REDDIT_MAX_ITEMS) break;
       }

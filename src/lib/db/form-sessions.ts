@@ -6,10 +6,25 @@ import type {
 } from "@/lib/forms/contracts";
 import type { FormDocumentBrief } from "@/lib/forms/document-brief-schema";
 import type { FormField, FormSession } from "@/lib/types";
+import { ApiError } from "@/lib/http/api-error";
+
+/** Zero rows matched the revision predicate: a concurrent writer won. */
+export class RevisionConflictError extends ApiError {
+  constructor() {
+    super("REVISION_CONFLICT", 409);
+    this.name = "RevisionConflictError";
+  }
+}
+
+function isZeroRowsError(error: { code?: string } | null): boolean {
+  // PostgREST .single() on zero rows.
+  return error?.code === "PGRST116";
+}
 
 export type StoredFormField = FormField & {
   kind?: "text" | "checkbox" | "choice" | "signature";
   options?: string[];
+  initialValue?: string | boolean;
 };
 
 export type FormSessionRecord = {
@@ -130,9 +145,8 @@ export async function updateFormSession(
     currentIndex?: number;
     status?: FormDocumentStatus;
     revision?: number;
-    documentSha256?: string;
-    storagePath?: string | null;
   },
+  opts?: { expectedRevision?: number },
 ): Promise<FormSessionRecord> {
   const supabase = getSupabaseAdmin();
   // Strip undefined keys explicitly: a status-only completion update must
@@ -147,33 +161,35 @@ export async function updateFormSession(
   }
   if (patch.status !== undefined) update["status"] = patch.status;
   if (patch.revision !== undefined) update["revision"] = patch.revision;
-  if (patch.documentSha256 !== undefined) {
-    update["document_sha256"] = patch.documentSha256;
-  }
-  if (patch.storagePath !== undefined) {
-    update["storage_path"] = patch.storagePath;
-  }
-  let { data, error } = await supabase
-    .from("omera_form_sessions")
-    .update(update)
-    .eq("id", sessionId)
-    .eq("user_id", userId)
-    .select(FULL_COLUMNS)
-    .single();
-
-  if (missingBriefColumn(error)) {
-    const retry = await supabase
+  const runUpdate = async (columns: string) => {
+    let query = supabase
       .from("omera_form_sessions")
       .update(update)
       .eq("id", sessionId)
-      .eq("user_id", userId)
-      .select(LEGACY_COLUMNS)
-      .single();
+      .eq("user_id", userId);
+    if (opts?.expectedRevision !== undefined) {
+      query = query.eq("revision", opts.expectedRevision);
+    }
+    return query.select(columns).single();
+  };
+
+  let { data, error } = await runUpdate(FULL_COLUMNS);
+
+  if (missingBriefColumn(error)) {
+    const retry = await runUpdate(LEGACY_COLUMNS);
     data = retry.data as typeof data;
     error = retry.error;
   }
 
-  if (error) throw error;
+  if (error) {
+    if (opts?.expectedRevision !== undefined && isZeroRowsError(error)) {
+      throw new RevisionConflictError();
+    }
+    throw error;
+  }
+  if (opts?.expectedRevision !== undefined && !data) {
+    throw new RevisionConflictError();
+  }
   return toRecord(
     data as unknown as Parameters<typeof toRecord>[0],
   );
@@ -188,8 +204,12 @@ export async function applyAnswerPatch(
     status?: FormDocumentStatus;
     revision: number;
   },
+  opts?: { expectedRevision?: number },
 ): Promise<FormSessionRecord> {
-  return updateFormSession(sessionId, userId, patch);
+  // CAS is the default for answer patches: the new revision is only
+  // written when the stored revision is still the one the caller read.
+  const expectedRevision = opts?.expectedRevision ?? patch.revision - 1;
+  return updateFormSession(sessionId, userId, patch, { expectedRevision });
 }
 
 export async function getFormSession(
@@ -228,13 +248,15 @@ export async function listFormSessions(
     .from("omera_form_sessions")
     .select(FULL_COLUMNS)
     .eq("user_id", userId)
-    .order("updated_at", { ascending: false });
+    .order("updated_at", { ascending: false })
+    .limit(500);
   if (missingBriefColumn(error)) {
     const retry = await supabase
       .from("omera_form_sessions")
       .select(LEGACY_COLUMNS)
       .eq("user_id", userId)
-      .order("updated_at", { ascending: false });
+      .order("updated_at", { ascending: false })
+      .limit(500);
     data = retry.data as typeof data;
     error = retry.error;
   }

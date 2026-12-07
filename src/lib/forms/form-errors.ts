@@ -1,14 +1,31 @@
 import { FORM_PDF_FILE_LIMIT_MB } from "@/lib/forms/pdf-limits";
 
+/**
+ * A scan still returns whatever text was extracted. Neutral copy: the
+ * text layer is too thin, so suggest a clearer copy or the original PDF
+ * instead of telling the person the file cannot be read.
+ */
+export function scanNeedsVisionMessage(): string {
+  return "This is a scanned document and its text layer is too thin to read fully. Upload a clearer copy or the original PDF if you can. The briefing includes whatever text could be extracted, and any questions found there can still be answered.";
+}
+
 /** Shown on the briefing when a readable PDF has no questions to complete. */
 export const NO_FILL_IN_PLACES_MESSAGE =
   "Omera read this document and briefed it below. It has no fill-in blanks, so there is nothing to complete in place — the briefing explains what the document is about and what it asks.";
+
+/**
+ * Shown when an XFA form is read through its printed questions instead of
+ * its widgets: the bidder answers questions here and downloads completed
+ * answers pages alongside the original.
+ */
+export const XFA_FALLBACK_MESSAGE =
+  "This form uses a special format (XFA) that Omera cannot fill in place, so Omera read the questions printed on it instead. Answer the questions here, then download the completed answers pages with your answers.";
 
 /** User-facing copy for form API error codes. */
 export function formErrorMessage(code: string | undefined, fallback: string): string {
   switch (code) {
     case "UNREADABLE_DOCUMENT":
-      return "Omera could not read any text on this PDF. If it is a scan or a photo of pages, export a clearer copy or photograph each page in good light, then upload again.";
+      return "If this PDF is a scan or a photo of pages, the text is hard to use. Export a clearer copy or photograph each page in good light, then upload again.";
     case "NO_FILLABLE_FIELDS":
       return NO_FILL_IN_PLACES_MESSAGE;
     case "PDF_PAGE_LIMIT":
@@ -18,9 +35,9 @@ export function formErrorMessage(code: string | undefined, fallback: string): st
     case "REQUEST_TOO_LARGE":
       return `This PDF is larger than the ${FORM_PDF_FILE_LIMIT_MB} MB upload limit (the host may still block files above about 4.5 MB). Compress it or split the tender pack, then try again.`;
     case "ENCRYPTED_PDF":
-      return "This PDF is password-protected. Remove the password in your PDF app (unlock it), then upload the unlocked copy.";
+      return "This PDF is password-protected. Enter its password to read it — it's used only to read this file now and is never saved. If the password was wrong, check it and try again.";
     case "UNSUPPORTED_XFA":
-      return "This PDF uses a special form format we cannot complete yet. Export it as a regular PDF from Adobe or your browser, then upload that file.";
+      return XFA_FALLBACK_MESSAGE;
     case "FORM_INFERENCE_FAILED":
     case "CHAT_UNAVAILABLE":
       return "Omera could not read this form right now (the AI is busy). Wait a moment and try again.";
@@ -33,7 +50,7 @@ export function formErrorMessage(code: string | undefined, fallback: string): st
       return "Form storage is not configured on the server. Supabase is required for upload and export.";
     case "STORAGE_UPLOAD_FAILED":
     case "SESSION_CREATE_FAILED":
-      return "The PDF was read, but Omera could not save it (storage or database). This is not a scan or password problem — try again in a minute.";
+      return "The file was read, but storage or the database did not finish the session. This is not a scan or password problem — try again in a minute.";
     case "INCOMPLETE_FORM":
     case "MISSING_REQUIRED_VALUE":
     case "REQUIRED_FIELD":
@@ -56,11 +73,11 @@ export function formErrorMessage(code: string | undefined, fallback: string): st
     case "PDF_FIELD_LIMIT":
       return "This form has more questions than Omera can take in one pass. Upload the returnable section only, then try again.";
     case "UNSUPPORTED_FORMAT":
-      return "Upload a PDF file (not Word or an image). If you have a scan, Print to PDF first.";
+      return "Choose a PDF, a Word document, or an Excel spreadsheet (.pdf, .doc, .docx, or .xlsx).";
     case "INVALID_MULTIPART":
     case "NO_FILE":
     case "EMPTY_FILE":
-      return "The upload did not include a PDF. Choose the file again and retry.";
+      return "Choose the PDF, Word, or Excel file again and retry.";
     case "NETWORK_ERROR":
       return "The upload did not reach Omera. Check your connection and try again.";
     case "UPLOAD_FAILED":

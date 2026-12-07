@@ -44,8 +44,13 @@ export async function requireIdentity(): Promise<Identity> {
       email,
     );
     return { userId, authUserId: clerkUserId };
-  } catch {
+  } catch (error) {
     // DB not migrated or transient failure — still allow Clerk sign-in (local mode).
+    // Log the error name only: ids and PII must never reach the logs.
+    console.error(
+      "[auth] IDENTITY_DB_FALLBACK",
+      error instanceof Error ? error.name : "UnknownError",
+    );
     return { userId: clerkUserId, authUserId: clerkUserId };
   }
 }

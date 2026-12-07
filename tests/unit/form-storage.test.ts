@@ -14,6 +14,7 @@ import {
 function fakeBucket(options: {
   failTimes?: number;
   error?: unknown;
+  errors?: unknown[];
 } = {}): FormsBucket & {
   uploaded: string[];
   removed: string[];
@@ -26,6 +27,7 @@ function fakeBucket(options: {
     contentTypes: [] as string[],
     bodies: [] as Array<Blob | Uint8Array>,
     remainingFails: options.failTimes ?? 0,
+    errors: [...(options.errors ?? [])],
   };
   return {
     uploaded: state.uploaded,
@@ -35,6 +37,9 @@ function fakeBucket(options: {
     upload: vi.fn(async (path: string, bytes: Blob | Uint8Array, opts: { contentType: string }) => {
       state.bodies.push(bytes);
       state.contentTypes.push(opts.contentType);
+      if (state.errors.length > 0) {
+        return { error: state.errors.shift() };
+      }
       if (state.remainingFails > 0) {
         state.remainingFails -= 1;
         return { error: options.error ?? { message: "fetch failed", statusCode: 503 } };
@@ -107,6 +112,21 @@ it("uploads as application/pdf even when the caller passed octet-stream", async 
   expect((bucket.bodies[0] as Blob).type).toBe(FORM_PDF_CONTENT_TYPE);
 });
 
+it("uploads spreadsheet bytes with the spreadsheet mime when the caller passes it", async () => {
+  const XLSX_MIME =
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+  const bucket = fakeBucket();
+  await storeOriginal(bucket, {
+    userId: "omera-user-1",
+    sessionId: "session-9",
+    fileName: "pricing.xlsx",
+    bytes: new Uint8Array([0x50, 0x4b, 0x03, 0x04]),
+    contentType: XLSX_MIME,
+  });
+  expect(bucket.contentTypes).toEqual([XLSX_MIME]);
+  expect((bucket.bodies[0] as Blob).type).toBe(XLSX_MIME);
+});
+
 it("retries a transient storage error once", async () => {
   const bucket = fakeBucket({ failTimes: 1 });
   const path = await storeOriginal(bucket, {
@@ -118,6 +138,40 @@ it("retries a transient storage error once", async () => {
   expect(path).toBe("omera-user-1/session-9/form.pdf");
   expect(bucket.upload).toHaveBeenCalledTimes(2);
   expect(bucket.uploaded).toEqual([path]);
+});
+
+it("a_retry_that_finds_the_object_already_stored_is_a_success", async () => {
+  const bucket = fakeBucket({
+    errors: [
+      { message: "fetch failed", statusCode: 503 },
+      { message: "The resource already exists", statusCode: 409 },
+    ],
+  });
+  const path = await storeOriginal(bucket, {
+    userId: "omera-user-1",
+    sessionId: "session-9",
+    fileName: "form.pdf",
+    bytes: new Uint8Array([37, 80, 68, 70]),
+  });
+  expect(path).toBe("omera-user-1/session-9/form.pdf");
+  expect(bucket.upload).toHaveBeenCalledTimes(2);
+});
+
+it("an_already_exists_message_on_retry_is_a_success", async () => {
+  const bucket = fakeBucket({
+    errors: [
+      { message: "503 service unavailable", statusCode: 503 },
+      { message: "Object already exists" },
+    ],
+  });
+  const path = await storeOriginal(bucket, {
+    userId: "omera-user-1",
+    sessionId: "session-9",
+    fileName: "form.pdf",
+    bytes: new Uint8Array([37, 80, 68, 70]),
+  });
+  expect(path).toBe("omera-user-1/session-9/form.pdf");
+  expect(bucket.upload).toHaveBeenCalledTimes(2);
 });
 
 it("maps a 4 MB bucket rejection to FILE_TOO_LARGE", async () => {

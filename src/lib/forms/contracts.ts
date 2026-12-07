@@ -32,6 +32,7 @@ export type CanonicalFieldDef = {
   kind: "text" | "checkbox" | "choice" | "signature";
   required: boolean;
   options?: string[];
+  initialValue?: string | boolean;
 };
 
 export type TranslatedPrompt = {
@@ -99,6 +100,8 @@ export function parseStrictXavaniFields(
   return prompts;
 }
 
+export const MAX_ANSWER_LENGTH = 10_000;
+
 /**
  * Validate only the submitted subset of answers: unknown IDs, wrong value
  * types, and invalid choices are rejected, but missing required values
@@ -119,6 +122,7 @@ export function validateSubmittedAnswers(
       continue;
     }
     if (typeof value !== "string") throw new Error("INVALID_ANSWER_TYPE");
+    if (value.length > MAX_ANSWER_LENGTH) throw new Error("VALUE_TOO_LONG");
     if (
       def.kind === "choice" &&
       value !== "" &&
@@ -141,13 +145,19 @@ export function validateAnswerPatch(
   const byId = new Map(defs.map((def) => [def.id, def]));
   for (const id of Object.keys(answers)) {
     if (!byId.has(id)) throw new Error("UNKNOWN_ANSWER_ID");
+    const value = answers[id];
+    if (typeof value === "string" && value.length > MAX_ANSWER_LENGTH) {
+      throw new Error("VALUE_TOO_LONG");
+    }
   }
   for (const def of defs) {
     const hasOwn = Object.prototype.hasOwnProperty.call(answers, def.id);
     const value = hasOwn ? answers[def.id] : undefined;
     if (def.kind === "checkbox") {
       if (typeof value !== "boolean") {
-        if (!hasOwn && !def.required) continue;
+        // Untouched: an issuer pre-checked box satisfies the requirement.
+        // An explicitly supplied non-boolean (including false below) does not.
+        if (!hasOwn && (!def.required || def.initialValue === true)) continue;
         throw new Error(
           hasOwn ? "INVALID_ANSWER_TYPE" : "MISSING_REQUIRED_VALUE",
         );
@@ -162,7 +172,13 @@ export function validateAnswerPatch(
     }
     const text = typeof value === "string" ? value : "";
     if (def.required && !text.trim()) {
-      throw new Error("MISSING_REQUIRED_VALUE");
+      // Untouched with a non-empty issuer prefill counts as satisfied;
+      // an explicitly supplied "" does not fall back to the prefill.
+      const initialSatisfies =
+        !hasOwn &&
+        typeof def.initialValue === "string" &&
+        def.initialValue.trim() !== "";
+      if (!initialSatisfies) throw new Error("MISSING_REQUIRED_VALUE");
     }
     if (
       def.kind === "choice" &&

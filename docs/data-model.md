@@ -10,9 +10,9 @@ real authorization boundary.
 | `omera_users` | `id` | Product user record | `auth_user_id` stores the Clerk id |
 | `omera_conversations` | `user_id` | Chat and form conversations | cascades to messages |
 | `omera_messages` | via conversation | Message rows | role and content |
-| `omera_form_sessions` | `user_id` | One upload and its answers | `fields_json`, `current_index`, `status`, `language_id` |
-| `omera_request_counts` | `user_id` | Quota windows | consumed by `consumeQuota` |
-| `storage.objects` bucket `omera-forms` | path prefix `<userId>/` | Private PDF bytes | bucket is not public |
+| `omera_form_sessions` | `user_id` | One upload and its answers | `fields_json`, `current_index`, `status`, `language_id`, `document_sha256`, `document_kind`, `revision`, `brief_json` |
+| `omera_request_counts` | `user_id` | Quota windows | Per-feature daily counters (`feature` column; chat and spreadsheet analyses counted separately, reset at midnight UTC) — consumed by `consumeQuota` |
+| `storage.objects` bucket `omera-forms` | path prefix `<userId>/` | Private document bytes | Bucket is not public; 20 MB max, PDF/Word/Excel MIME types |
 
 Columns are defined in `supabase/migrations/`. Read the migration before you
 change a query.
@@ -21,7 +21,7 @@ change a query.
 
 - Bucket: `omera-forms`, private.
 - Path: `<userId>/<sessionId>/<file>`. The server derives every segment.
-- Upload limit: 10 MB, PDF only, enforced in code and in the bucket (migration `20261116130000_form_bucket_10mb.sql`).
+- Upload limit: 20 MB, with four MIME types (`application/pdf`, `application/msword`, the `.docx` MIME, and the `.xlsx` MIME), enforced in code and in the bucket (final bucket state after migration `20261205120000_allow_spreadsheet_bucket.sql`).
 - No public URL is issued. Downloads go through an authenticated route.
 
 ## RLS
@@ -52,6 +52,6 @@ A retention schedule is an owner decision, recorded in `docs/operations.md`.
 | Chat text | `omera_messages.content` | may contain business and personal data |
 | Form answers | `omera_form_sessions.fields_json` | may contain identity data |
 | Uploaded documents | `omera-forms` | may contain identity data |
-| Audio | not stored | sent to Lelapa only |
+| Audio | not stored | sent to Lelapa, or OpenRouter Whisper when configured as fallback |
 
 See `docs/security/privacy-popia.md`.

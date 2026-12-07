@@ -1,3 +1,6 @@
+/** Production project ref host — hard-denied as an integration target. */
+const PRODUCTION_REF_HOST = "lpnlyethmoilqwoekvmc.supabase.co";
+
 export function validateIntegrationTarget(
   productionUrl: string | undefined,
   testUrl: string | undefined,
@@ -9,6 +12,11 @@ export function validateIntegrationTarget(
   try {
     const production = new URL(productionUrl);
     const target = new URL(testUrl);
+    // Never run integration tests against production, even if the declared
+    // production URL was misconfigured to point elsewhere.
+    if (target.hostname === PRODUCTION_REF_HOST) {
+      throw new Error("ISOLATED_DATABASE_REQUIRED");
+    }
     const loopbackHosts = new Set(["localhost", "127.0.0.1", "[::1]"]);
     const productionLoopback = loopbackHosts.has(production.hostname);
     const targetLoopback = loopbackHosts.has(target.hostname);

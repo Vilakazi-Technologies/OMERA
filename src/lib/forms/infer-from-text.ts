@@ -6,6 +6,7 @@ import {
   FILL_BLANK_RUN,
   humanQuestionLabel,
   isAnswerOrAttachItem,
+  isPlausibleFieldLabel,
 } from "@/lib/forms/fill-item-filter";
 import { FORM_MAX_INFERRED_FIELDS } from "@/lib/forms/pdf-limits";
 
@@ -73,10 +74,17 @@ function pushField(
   });
 }
 
+/**
+ * Wide gaps are how a PDF draws an empty box beside a label
+ * ("Name:          Surname:"). Mark them before spaces are collapsed.
+ */
+export function revealEmptySpace(line: string): string {
+  return line.replace(/\u00a0/g, " ").replace(/[ \t]{3,}/g, " ______ ");
+}
+
 /** PDF text often splits leaders into ". . . ." or "_ _ _ _". Collapse those into a blank. */
 export function collapseFillLeaders(line: string): string {
-  return line
-    .replace(/\u00a0/g, " ")
+  return revealEmptySpace(line)
     .replace(/(?:\.\s+){3,}\.?/g, " ______ ")
     .replace(/(?:_\s+){2,}_?/g, " ______ ")
     .replace(/(?:[·•]\s*){4,}/g, " ______ ")
@@ -92,6 +100,17 @@ function isLeaderOnly(line: string): boolean {
   const collapsed = collapseFillLeaders(line);
   if (!/_{3,}/.test(collapsed)) return false;
   return collapsed.replace(/_+/g, "").replace(/[\s:.\-–—]+/g, "").length < 3;
+}
+
+/** A dotted or underscored line under a label, allowing one blank line between them. */
+function blankUnderLabel(lines: string[], index: number): string {
+  for (let step = 1; step <= 2; step += 1) {
+    const next = lines[index + step]?.replace(/\u00a0/g, " ").trim() ?? "";
+    if (!next) continue;
+    if (isLeaderOnly(next)) return collapseFillLeaders(next);
+    return "";
+  }
+  return "";
 }
 
 function rememberLabel(
@@ -139,6 +158,60 @@ function labelsFromLine(line: string): {
   return found;
 }
 
+/** Digits/currency only — a cell like this is a value, never a column header. */
+const VALUE_LIKE_CELL = /^-?[\d\s.,R$%()-]+$/;
+
+/**
+ * Cells of a spreadsheet-like line, from the RAW line before
+ * collapseFillLeaders destroys the gaps. Pipe-joined text (the
+ * spreadsheetToText format) and tab-joined text keep empty cells;
+ * 2+-space text keeps them only where the separator runs survive.
+ * Flat-PDF extracts arrive single-space-joined with empty cells gone
+ * (see the PDF limitation test), so they never reach here as cells.
+ * Accepted limitation: cell text containing a literal "|" splits wrongly
+ * (spreadsheetToText joins raw cell text unescaped, quotes included);
+ * such a row becomes width-mismatched and is skipped while the table
+ * resumes at the next good row.
+ */
+function splitTableCells(rawLine: string): string[] | null {
+  const line = rawLine.replace(/\u00a0/g, " ");
+  if (line.includes("|")) return line.split("|");
+  if (line.includes("\t")) return line.split("\t");
+  if (/[ \t]{2,}/.test(line)) return line.replace(/^[ \t]+/, "").split(/[ \t]{2,}/);
+  return null;
+}
+
+/**
+ * Column labels for a header row, or null when the row is not a plausible header.
+ * A line whose cells are mostly colon-terminated ("Name:", "Surname:", …) is a
+ * labeled-blank line, not a header — consuming it would swallow the blanks the
+ * normal per-line heuristics are meant to ask about, so it falls through.
+ */
+function tableHeaderLabels(cells: string[]): string[] | null {
+  if (cells.length < 3) return null;
+  const labels: string[] = [];
+  let plausibleCount = 0;
+  let nonEmptyCount = 0;
+  let colonTerminatedCount = 0;
+  for (const cell of cells) {
+    const trimmed = cell.replace(/\s+/g, " ").trim();
+    if (!trimmed) {
+      labels.push("");
+      continue;
+    }
+    nonEmptyCount += 1;
+    if (/:\s*$/.test(trimmed)) colonTerminatedCount += 1;
+    if (VALUE_LIKE_CELL.test(trimmed)) return null;
+    const human = humanQuestionLabel(trimmed);
+    if (human && (isPlausibleFieldLabel(trimmed) || isPlausibleFieldLabel(human))) {
+      plausibleCount += 1;
+    }
+    labels.push(human ?? trimmed);
+  }
+  if (nonEmptyCount > 0 && colonTerminatedCount * 2 > nonEmptyCount) return null;
+  return plausibleCount >= 2 ? labels : null;
+}
+
 function fitFieldBudget(fields: StoredFormField[]): StoredFormField[] {
   if (fields.length <= MAX_HEURISTIC_FIELDS) return fields;
   const returnables: StoredFormField[] = [];
@@ -173,9 +246,85 @@ export function inferFieldsFromExtractedText(text: string): StoredFormField[] {
   const seen = new Set<string>();
   const fields: StoredFormField[] = [];
   const lines = text.split(/\r?\n/);
+  // Column labels of the table block currently being read, if any.
+  // A table is a header row plus same-width rows. Blank lines and
+  // width-mismatched (>=3-cell) rows retain the header; prose and
+  // <3-cell lines end the block.
+  let tableHeader: string[] | null = null;
+
+  // A header cell may itself carry a labeled blank ("Full name: ______")
+  // or a colon label; keep that question instead of swallowing the line.
+  const mineHeaderCells = (headerCells: string[], rawLine: string): void => {
+    for (const cell of headerCells) {
+      if (!FILL_BLANK_RUN.test(cell) && !/:\s*$/.test(cell.trim())) continue;
+      for (const item of labelsFromLine(collapseFillLeaders(cell.trim()))) {
+        if (fields.length >= SCAN_CAP) break;
+        pushField(fields, seen, item.label, item.kind, rawLine.trim());
+      }
+    }
+  };
 
   for (let index = 0; index < lines.length; index += 1) {
     if (fields.length >= SCAN_CAP) break;
+
+    // Blank lines carry no information: skip without ending the table.
+    if (!lines[index]!.trim()) continue;
+
+    // Table pass on the RAW line: collapseFillLeaders would erase the
+    // very gaps that separate cells, so this must run before it.
+    const cells = splitTableCells(lines[index]!);
+    if (cells && cells.length >= 3) {
+      const headerLabels = tableHeaderLabels(cells);
+      const allFilled = cells.every((cell) => cell.trim());
+      const notSkipLine = !SKIP_LINE.test(collapseFillLeaders(lines[index]!.trim()));
+      const currentHeader: string[] | null = tableHeader;
+      if (currentHeader) {
+        // Stacked-table restart (same width): an all-filled header-like row
+        // that differs from the current header ends this table and starts
+        // the next. Rows with empty cells can never trigger this. Tradeoff
+        // (pinned in tests): a fully-filled text data row also restarts.
+        // Scoped to the current width so a width-mismatched bad row retains
+        // the header instead of restarting under its own cells.
+        if (
+          headerLabels &&
+          allFilled &&
+          notSkipLine &&
+          cells.length === currentHeader.length &&
+          headerLabels.join("\u0000") !== currentHeader.join("\u0000")
+        ) {
+          tableHeader = headerLabels;
+          mineHeaderCells(cells, lines[index]!);
+          continue;
+        }
+        if (cells.length === currentHeader.length) {
+          const trimmedCells = cells.map((cell) => cell.replace(/\s+/g, " ").trim());
+          const firstFilled = trimmedCells.find((cell) => cell) ?? "";
+          const firstHuman = firstFilled ? humanQuestionLabel(firstFilled) : null;
+          const rowLabel =
+            firstHuman && isPlausibleFieldLabel(firstHuman) ? firstHuman : null;
+          for (let column = 0; column < trimmedCells.length; column += 1) {
+            if (trimmedCells[column] || fields.length >= SCAN_CAP) continue;
+            const header = currentHeader[column];
+            if (!header) continue;
+            const label = rowLabel ? `${rowLabel} — ${header}` : header;
+            // Forced: the header/empty-cell detection above is the gate, and
+            // isAnswerOrAttachItem would drop plain columns like Qty or Date.
+            pushField(fields, seen, label, kindFromLabel(label), lines[index]!.trim(), true);
+          }
+          continue;
+        }
+        // Width mismatch on a >=3-cell line: retain the header and fall
+        // through to the normal per-line heuristics for this line only.
+      } else if (headerLabels && notSkipLine) {
+        tableHeader = headerLabels;
+        mineHeaderCells(cells, lines[index]!);
+        continue;
+      }
+    } else {
+      // Prose or too few cells: the table block ends here.
+      tableHeader = null;
+    }
+
     const raw = lines[index]!.replace(/\u00a0/g, " ").trim();
     if (raw.length < 3) continue;
     const line = collapseFillLeaders(raw);
@@ -212,10 +361,9 @@ export function inferFieldsFromExtractedText(text: string): StoredFormField[] {
       }
     }
 
-    const nextRaw = lines[index + 1]?.replace(/\u00a0/g, " ").trim() ?? "";
+    const under = blankUnderLabel(lines, index);
     if (
-      nextRaw &&
-      isLeaderOnly(nextRaw) &&
+      under &&
       words <= 8 &&
       !FILL_BLANK_RUN.test(line) &&
       !/_{3,}/.test(line)
@@ -225,7 +373,7 @@ export function inferFieldsFromExtractedText(text: string): StoredFormField[] {
         seen,
         line.replace(/[:.]+$/, "").trim(),
         kindFromLabel(line),
-        `${line}\n${collapseFillLeaders(nextRaw)}`,
+        `${line}\n${under}`,
       );
     }
   }

@@ -5,8 +5,12 @@ import {
   isOpenRouterConfigured,
 } from "@/lib/ai/openrouter-client";
 import { authorizeStoreGateway } from "@/lib/store-gateway/authorize";
+import { ApiError, apiErrorResponse } from "@/lib/http/api-error";
+import { readJsonBody } from "@/lib/http/read-body";
 
 export const runtime = "nodejs";
+
+const COMPLETE_VISION_JSON_BODY_LIMIT = 8_000_000;
 
 /** Lorraine Beauté skin scan — vision + JSON via ViLATECH AI OpenRouter. */
 export async function POST(req: Request) {
@@ -19,8 +23,18 @@ export async function POST(req: Request) {
 
   let body: { system?: string; user?: string; imageDataUrl?: string };
   try {
-    body = await req.json();
-  } catch {
+    const raw = await readJsonBody(
+      req,
+      COMPLETE_VISION_JSON_BODY_LIMIT,
+    );
+    body =
+      raw && typeof raw === "object"
+        ? (raw as { system?: string; user?: string; imageDataUrl?: string })
+        : {};
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 413) {
+      return apiErrorResponse(error);
+    }
     return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
   }
 

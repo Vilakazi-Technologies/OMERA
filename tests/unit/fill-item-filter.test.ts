@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import {
+  askForFillItem,
   humanQuestionLabel,
   isAnswerOrAttachItem,
   isBoilerplateInstruction,
@@ -29,6 +30,51 @@ it("never treats disqualification scraps as fill-in questions", () => {
       "the paid will be disqualified automatically:",
     ),
   ).toBe(false);
+});
+
+it("asks amount labels as amounts", () => {
+  for (const label of ["Bid price", "Unit price", "Amount requested", "Total"]) {
+    expect(askForFillItem(label, "text"), label).toMatch(/amount/i);
+  }
+  expect(askForFillItem("Widget — Unit price", "text")).toMatch(/amount/i);
+});
+
+it("asks quantity labels as quantities", () => {
+  for (const label of ["Qty", "Quantity"]) {
+    expect(askForFillItem(label, "text"), label).toMatch(/quantity|how many/i);
+  }
+});
+
+it("asks date labels as dates", () => {
+  for (const label of ["Date of signing", "Expiry date"]) {
+    expect(askForFillItem(label, "text"), label).toMatch(/date/i);
+    expect(askForFillItem(label, "text"), label).toMatch(/^What date\b/i);
+  }
+});
+
+it("asks ID and reference labels as numbers", () => {
+  for (const label of ["ID number", "Reference number", "Account number"]) {
+    expect(askForFillItem(label, "text"), label).toMatch(/number/i);
+    expect(askForFillItem(label, "text"), label).toMatch(/^What number\b/i);
+  }
+});
+
+it("keeps the generic wording for labels that are not amount, quantity, date or number", () => {
+  expect(askForFillItem("Full name", "text")).toBe("What should I enter for Full name?");
+  expect(askForFillItem("Department", "text")).toBe("What should I enter for Department?");
+  expect(askForFillItem("Company name", "text")).toBe(
+    "What should I enter for Company name?",
+  );
+});
+
+it("keeps signature, question and returnable wording ahead of the numeric branches", () => {
+  expect(askForFillItem("Signature", "signature")).toBe(
+    "Say or type the name to sign for Signature.",
+  );
+  expect(askForFillItem("What quantity do you require?", "text")).toBe(
+    "What quantity do you require?",
+  );
+  expect(askForFillItem("SBD 4", "text")).toMatch(/attach/i);
 });
 
 it("keeps real tender blanks and SBD returnables", () => {

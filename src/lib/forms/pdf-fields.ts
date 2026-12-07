@@ -1,13 +1,44 @@
 import fontkit from "@pdf-lib/fontkit";
 import {
   PDFButton, PDFCheckBox, PDFDict, PDFDocument, PDFDropdown, PDFField, PDFHexString,
-  PDFName, PDFPage, PDFRadioGroup, PDFSignature, PDFString, PDFTextField, PDFFont, rgb,
+  PDFName, PDFObject, PDFPage, PDFRadioGroup, PDFSignature, PDFString, PDFTextField, PDFFont, rgb,
 } from "pdf-lib";
 import {
   FORM_PDF_FILE_LIMIT,
   FORM_PDF_FILL_PAGE_LIMIT,
   FORM_PDF_INSPECT_FIELD_LIMIT,
 } from "@/lib/forms/pdf-limits";
+
+/** Field maxLength counts unicode code points, not UTF-16 units. */
+export function countFieldCharacters(value: string): number {
+  return [...value].length;
+}
+
+/**
+ * pdf-lib's transpiled ExceededMaxLengthError never sets `this.name`
+ * (and `instanceof` is false for the same reason): a genuine throw
+ * from PDFTextField.setText has name/constructor "Error" and the exact
+ * message "Attempted to set text with length=<n> for TextField with
+ * maxLength=<n> and name=<field>". Classify by that message prefix,
+ * keeping the name check for builds that do set it. Other pdf-lib
+ * errors (e.g. radio select's TypeError) pass through unchanged.
+ */
+export function isPdfMaxLengthError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if (error.name === "ExceededMaxLengthError") return true;
+  return error.message.startsWith("Attempted to set text with length=");
+}
+
+function setFieldValue<T>(run: () => T): T {
+  try {
+    return run();
+  } catch (error) {
+    if (isPdfMaxLengthError(error)) {
+      throw new Error("VALUE_TOO_LONG");
+    }
+    throw error;
+  }
+}
 
 export type PdfFieldInfo = {
   id: string;
@@ -52,9 +83,26 @@ function drawSignatureLabel(
   }
 }
 
+/**
+ * Resolve a dict entry (following indirect refs) without typed lookup:
+ * `lookupMaybe(key, Type)` throws UnexpectedObjectTypeError when the entry
+ * is present but wrong-typed, which would discard every field on the form
+ * for one malformed dict. Untyped `lookup` never throws for wrong types;
+ * callers instanceof-check the result. The try/catch is belt-and-braces.
+ */
+function safeDictValue(dict: PDFDict, key: string): PDFObject | undefined {
+  try {
+    return dict.lookup(PDFName.of(key));
+  } catch {
+    return undefined;
+  }
+}
+
 function pdfDictText(dict: PDFDict, key: string): string | undefined {
-  const value = dict.lookupMaybe(PDFName.of(key), PDFString, PDFHexString);
-  if (!value) return undefined;
+  const value = safeDictValue(dict, key);
+  if (!(value instanceof PDFString) && !(value instanceof PDFHexString)) {
+    return undefined;
+  }
   const text = value.decodeText().replace(/\s+/g, " ").trim();
   return text || undefined;
 }
@@ -87,7 +135,9 @@ function describe(field: PDFField): PdfFieldInfo | null {
   if (field instanceof PDFButton || field.isReadOnly()) return null;
   const base = { id: field.getName(), required: field.isRequired() };
   if (field instanceof PDFTextField) {
-    if (field.isRichFormatted()) throw new Error("UNSUPPORTED_FIELD_TYPE");
+    // Rich-formatted text is skipped, not fatal: one such field must not
+    // discard every supported field on the form.
+    if (field.isRichFormatted()) return null;
     return withWidgetLabel(
       { ...base, kind: "text", initialValue: field.getText() ?? "", maxLength: field.getMaxLength() },
       tooltip,
@@ -100,7 +150,7 @@ function describe(field: PDFField): PdfFieldInfo | null {
     );
   }
   if (field instanceof PDFDropdown) {
-    if (field.isMultiselect() || field.isEditable()) throw new Error("UNSUPPORTED_FIELD_TYPE");
+    if (field.isMultiselect() || field.isEditable()) return null;
     return withWidgetLabel(
       { ...base, kind: "choice", options: field.getOptions(), initialValue: field.getSelected()[0] ?? "" },
       tooltip,
@@ -112,19 +162,55 @@ function describe(field: PDFField): PdfFieldInfo | null {
       tooltip,
     );
   }
-  throw new Error("UNSUPPORTED_FIELD_TYPE");
+  // Unknown/other field types (e.g. option lists) are skipped like the
+  // unsupported cases above instead of losing the whole form.
+  return null;
+}
+
+/**
+ * Many producers put FT (and T/TU) on the parent field dict and leave the
+ * widget with only appearance/Rect. Walk widget -> Parent chain (max 5 hops)
+ * so each key falls back to the nearest ancestor that carries it; the
+ * widget's own values take precedence because it is first in the chain.
+ */
+function widgetDictChain(annot: PDFDict): PDFDict[] {
+  const chain: PDFDict[] = [annot];
+  let current: PDFDict = annot;
+  for (let hop = 0; hop < 5; hop += 1) {
+    const parent = safeDictValue(current, "Parent");
+    if (!(parent instanceof PDFDict) || chain.includes(parent)) break;
+    chain.push(parent);
+    current = parent;
+  }
+  return chain;
+}
+
+function chainDictText(chain: PDFDict[], key: string): string | undefined {
+  for (const dict of chain) {
+    const text = pdfDictText(dict, key);
+    if (text) return text;
+  }
+  return undefined;
 }
 
 function describeWidgetAnnot(annot: PDFDict, index: number): PdfFieldInfo | null {
-  const subtype = annot.lookupMaybe(PDFName.of("Subtype"), PDFName);
-  if (subtype && subtype.toString() !== "/Widget") return null;
-  const ft = annot.lookupMaybe(PDFName.of("FT"), PDFName)?.toString();
+  const subtype = safeDictValue(annot, "Subtype");
+  if (subtype instanceof PDFName && subtype.toString() !== "/Widget") return null;
+  const chain = widgetDictChain(annot);
+  let ft: string | undefined;
+  for (const dict of chain) {
+    const value = safeDictValue(dict, "FT");
+    if (value instanceof PDFName) {
+      ft = value.toString();
+      break;
+    }
+  }
   if (!ft) return null;
   const id =
-    pdfDictText(annot, "T") ??
-    pdfDictText(annot, "TM") ??
+    chainDictText(chain, "T") ??
+    chainDictText(chain, "TM") ??
     `widget_${index}`;
-  const tooltip = widgetLabelFromDict(annot);
+  const tooltip = chainDictText(chain, "TU") ?? chainDictText(chain, "TM");
   const required = false;
   if (ft === "/Sig") {
     return withWidgetLabel({ id, kind: "signature", required, initialValue: "" }, tooltip);
@@ -233,7 +319,11 @@ export async function fillPdfFields(
     }
     if (typeof value !== "string") throw new Error("INVALID_TEXT");
     if (info.required && !value.trim()) throw new Error("REQUIRED_FIELD");
-    if (info.maxLength !== undefined && value.length > info.maxLength) throw new Error("VALUE_TOO_LONG");
+    if (
+      info.maxLength !== undefined &&
+      countFieldCharacters(value) > info.maxLength
+    )
+      throw new Error("VALUE_TOO_LONG");
     if (info.kind === "signature") {
       if (!(field instanceof PDFSignature)) throw new Error("FIELD_TYPE_MISMATCH");
       if (typeof value !== "string") throw new Error("INVALID_TEXT");
@@ -247,12 +337,12 @@ export async function fillPdfFields(
     if (info.kind === "text") {
       if (!(field instanceof PDFTextField)) throw new Error("FIELD_TYPE_MISMATCH");
       validateGlyphs(value);
-      field.setText(value);
+      setFieldValue(() => field.setText(value));
     } else {
       if (value && !info.options?.includes(value)) throw new Error("INVALID_CHOICE");
       validateGlyphs(value);
       if (field instanceof PDFDropdown || field instanceof PDFRadioGroup) {
-        if (value) field.select(value);
+        if (value) setFieldValue(() => field.select(value));
         else field.clear();
       } else {
         throw new Error("FIELD_TYPE_MISMATCH");

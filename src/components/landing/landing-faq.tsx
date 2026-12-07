@@ -17,7 +17,7 @@ const FAQ_ITEMS = [
   },
   {
     q: "How does form filling work?",
-    a: "Upload your PDF. Omera reads the questions, then asks you one at a time in text. You respond by typing or speaking where a voice route exists. You review answers, then download a completed PDF. Password-protected files and blank scans we cannot read are not supported yet.",
+    a: "Upload a PDF or Word file. Omera reads the document, briefs you on what it is, then asks every blank one at a time. You answer by typing or speaking, confirm spoken text, and download a completed PDF or Word file. Password-protected files still need to be unlocked first. A scan is read from the page images when the vision key is set.",
   },
   {
     q: "Is my data safe?",

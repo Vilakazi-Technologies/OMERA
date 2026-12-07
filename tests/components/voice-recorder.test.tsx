@@ -17,17 +17,28 @@ import {
 
 class FakeRecorder {
   static instances: FakeRecorder[] = [];
+  static mimeType: string | undefined;
+  mimeType?: string;
+  calls: string[] = [];
+  startTimeslice?: number;
   state: "inactive" | "recording" = "inactive";
   ondataavailable: ((event: { data: Blob }) => void) | null = null;
   onstop: (() => void) | null = null;
   onerror: (() => void) | null = null;
   constructor(public stream: MediaStream) {
+    this.mimeType = FakeRecorder.mimeType;
     FakeRecorder.instances.push(this);
   }
-  start(): void {
+  start(timeslice?: number): void {
+    this.calls.push("start");
+    this.startTimeslice = timeslice;
     this.state = "recording";
   }
+  requestData(): void {
+    this.calls.push("requestData");
+  }
   stop(): void {
+    this.calls.push("stop");
     if (this.state === "inactive") return;
     this.state = "inactive";
     this.ondataavailable?.({ data: new Blob([new Uint8Array([9, 9])]) });
@@ -35,6 +46,16 @@ class FakeRecorder {
   }
   fail(): void {
     this.onerror?.();
+  }
+}
+
+/** Records the `type` option of every Blob constructed while stubbed in. */
+const OriginalBlob = Blob;
+class SpyBlob extends OriginalBlob {
+  static types: Array<string | undefined> = [];
+  constructor(parts?: BlobPart[], options?: BlobPropertyBag) {
+    super(parts, options);
+    SpyBlob.types.push(options?.type);
   }
 }
 
@@ -71,6 +92,8 @@ beforeEach(() => {
     };
   }
   FakeRecorder.instances = [];
+  FakeRecorder.mimeType = undefined;
+  SpyBlob.types = [];
   current = fakeStream();
   decodeAudioData = vi.fn(async () => decodedAudio());
   closeAudio = vi.fn(async () => undefined);
@@ -160,6 +183,43 @@ it("a_language_change_before_completion_is_rejected", async () => {
     await expect(hook.result.current.stop()).rejects.toThrow(/language/i);
   });
   expect(current.stops[0]).toHaveBeenCalled();
+  hook.unmount();
+});
+
+it("recorder_is_started_with_a_250ms_timeslice", async () => {
+  const hook = await startRecording();
+  expect(FakeRecorder.instances).toHaveLength(1);
+  expect(FakeRecorder.instances[0].startTimeslice).toBe(250);
+  hook.unmount();
+});
+
+it("stop_requests_a_data_flush_before_stopping", async () => {
+  vi.stubGlobal("Blob", SpyBlob);
+  const hook = await startRecording();
+  const recorder = FakeRecorder.instances[0];
+  recorder.calls.length = 0;
+  await act(async () => {
+    await hook.result.current.stop();
+  });
+  expect(recorder.calls).toEqual(["requestData", "stop"]);
+  // No negotiated mimeType on the recorder: Blob falls back to audio/webm.
+  expect(SpyBlob.types).toContain("audio/webm");
+  hook.unmount();
+});
+
+it("blob_type_uses_the_negotiated_recorder_mimeType", async () => {
+  vi.stubGlobal("Blob", SpyBlob);
+  FakeRecorder.mimeType = "audio/mp4";
+  // Force the raw-blob fallback clip so its mimeType reflects the Blob type.
+  decodeAudioData.mockRejectedValueOnce(new Error("decode failed"));
+  const hook = await startRecording();
+  let clip: VoiceClip | undefined;
+  await act(async () => {
+    clip = await hook.result.current.stop();
+  });
+  expect(SpyBlob.types).toContain("audio/mp4");
+  expect(SpyBlob.types).not.toContain("audio/webm");
+  expect(clip?.mimeType).toBe("audio/mp4");
   hook.unmount();
 });
 

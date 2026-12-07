@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
+import JSZip from "jszip";
 import { beforeEach, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/auth/require-identity", () => ({
   requireIdentity: vi.fn(),
+  isClerkUserId: (userId: string) => userId.startsWith("user_"),
 }));
 vi.mock("@/lib/auth/request-origin", () => ({
   requireRequestOrigin: vi.fn(),
@@ -32,7 +34,17 @@ vi.mock("@/lib/db/form-sessions", () => ({
 vi.mock("@/lib/limits/rate-limit", () => ({
   allowRequest: vi.fn(() => true),
 }));
+vi.mock("@/lib/forms/infer-from-text", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/forms/infer-from-text")>();
+  return {
+    ...actual,
+    inferFieldsFromExtractedText: vi.fn(actual.inferFieldsFromExtractedText),
+  };
+});
 import { requireIdentity } from "@/lib/auth/require-identity";
+import { allowRequest } from "@/lib/limits/rate-limit";
+import { inferFieldsFromExtractedText } from "@/lib/forms/infer-from-text";
 import { requireRequestOrigin } from "@/lib/auth/request-origin";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import { inspectPdfFields } from "@/lib/forms/pdf-fields";
@@ -42,6 +54,7 @@ import { extractPdfDocument } from "@/lib/forms/pdf-text";
 import { buildDocumentBrief } from "@/lib/forms/document-brief";
 import { createFormSession, type StoredFormField } from "@/lib/db/form-sessions";
 import { POST } from "@/app/api/forms/analyze/route";
+import { PDFDocument, PDFName, StandardFonts } from "pdf-lib";
 
 const BRIEF = {
   title: "Leave application",
@@ -70,6 +83,30 @@ const PDF_BYTES = new Uint8Array([
 
 const PRIVACY_MARKER = "SECRET_MARKER_analyze_7c2e";
 
+const XLSX_MIME =
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+async function buildXlsxBytes(): Promise<Uint8Array> {
+  const zip = new JSZip();
+  zip.file(
+    "xl/workbook.xml",
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>`,
+  );
+  zip.file(
+    "xl/_rels/workbook.xml.rels",
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`,
+  );
+  zip.file(
+    "xl/worksheets/sheet1.xml",
+    `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>` +
+      `<row r="1"><c r="A1" t="inlineStr"><is><t>Item</t></is></c><c r="B1" t="inlineStr"><is><t>Qty</t></is></c><c r="C1" t="inlineStr"><is><t>Unit price</t></is></c></row>` +
+      `<row r="2"><c r="A2" t="inlineStr"><is><t>Widget</t></is></c><c r="B2" t="inlineStr"><is><t>2</t></is></c><c r="C2" t="inlineStr"><is><t>12.5</t></is></c></row>` +
+      `<row r="3"><c r="A3" t="inlineStr"><is><t>Gadget</t></is></c><c r="B3" t="inlineStr"><is><t>1</t></is></c><c r="C3" t="inlineStr"><is><t>4</t></is></c></row>` +
+      `</sheetData></worksheet>`,
+  );
+  return zip.generateAsync({ type: "uint8array", compression: "DEFLATE" });
+}
+
 const DEFS = [
   { id: "full_name", kind: "text", required: true, initialValue: "" },
 ];
@@ -87,7 +124,12 @@ const INTERPRETED: StoredFormField[] = [
 
 function postPdf(
   bytes: Uint8Array,
-  options: { fileName?: string; mime?: string; languageId?: string } = {},
+  options: {
+    fileName?: string;
+    mime?: string;
+    languageId?: string;
+    password?: string;
+  } = {},
 ): Request {
   const form = new FormData();
   form.append(
@@ -97,6 +139,7 @@ function postPdf(
     }),
   );
   if (options.languageId) form.append("languageId", options.languageId);
+  if (options.password) form.append("password", options.password);
   return new Request("https://omera.example/api/forms/analyze", {
     method: "POST",
     body: form,
@@ -106,19 +149,32 @@ function postPdf(
 function fakeBucket(state: {
   uploaded: string[];
   removed: string[];
+  contentTypes: string[];
   failUpload?: boolean;
   uploadError?: unknown;
+  failRemove?: boolean;
+  removeError?: unknown;
 }) {
   return {
-    upload: vi.fn(async (path: string) => {
-      if (state.failUpload) {
-        return { error: state.uploadError ?? new Error("disk full") };
-      }
-      state.uploaded.push(path);
-      return { error: null };
-    }),
+    upload: vi.fn(
+      async (
+        path: string,
+        _bytes?: unknown,
+        opts?: { contentType?: string },
+      ) => {
+        if (state.failUpload) {
+          return { error: state.uploadError ?? new Error("disk full") };
+        }
+        state.uploaded.push(path);
+        state.contentTypes.push(opts?.contentType ?? "");
+        return { error: null };
+      },
+    ),
     remove: vi.fn(async (paths: string[]) => {
       state.removed.push(...paths);
+      if (state.failRemove) {
+        return { error: state.removeError ?? new Error("remove failed") };
+      }
       return { error: null };
     }),
   };
@@ -127,15 +183,23 @@ function fakeBucket(state: {
 const bucketState = {
   uploaded: [] as string[],
   removed: [] as string[],
+  contentTypes: [] as string[],
   failUpload: false,
   uploadError: undefined as unknown,
+  failRemove: false,
+  removeError: undefined as unknown,
 };
 
 beforeEach(() => {
   bucketState.uploaded.length = 0;
   bucketState.removed.length = 0;
+  bucketState.contentTypes.length = 0;
   bucketState.failUpload = false;
   bucketState.uploadError = undefined;
+  bucketState.failRemove = false;
+  bucketState.removeError = undefined;
+  vi.mocked(allowRequest).mockReturnValue(true);
+  vi.mocked(inferFieldsFromExtractedText).mockClear();
   vi.mocked(requireIdentity).mockResolvedValue({
     userId: "omera-user-1",
     authUserId: "auth-1",
@@ -246,13 +310,15 @@ it("a_valid_pdf_creates_a_session", async () => {
   expect(created.brief).toEqual(BRIEF);
 });
 
-it("a_malformed_pdf_returns_422", async () => {
+it("a named pdf that is not a real pdf is still briefed from its text", async () => {
   const response = await POST(
     postPdf(new TextEncoder().encode("definitely not a pdf")),
   );
-  expect(response.status).toBe(422);
+  expect(response.status).toBe(201);
   expect(vi.mocked(inspectPdfFields)).not.toHaveBeenCalled();
-  expect(vi.mocked(createFormSession)).not.toHaveBeenCalled();
+  expect(vi.mocked(createFormSession)).toHaveBeenCalled();
+  const body = (await response.json()) as { message: string };
+  expect(body.message).not.toMatch(/format not accepted|can't be read|cannot be read/i);
 });
 
 it("a_scan_falls_back_to_inference_when_ai_finds_fields", async () => {
@@ -298,7 +364,7 @@ it("a_valid_pdf_with_no_blanks_still_starts_a_session", async () => {
 
 it("a_long_pack_without_acroform_is_inferred_not_rejected", async () => {
   vi.mocked(inspectPdfFields).mockRejectedValueOnce(
-    new Error("PDF_PAGE_LIMIT"),
+    new Error("NO_FILLABLE_FIELDS"),
   );
   vi.mocked(inferFormFieldsFromDocument).mockResolvedValueOnce(INTERPRETED);
   const response = await POST(postPdf(PDF_BYTES));
@@ -338,11 +404,142 @@ it("readable_text_with_no_blanks_still_creates_a_briefing_session", async () => 
   expect(body.message).toMatch(/no fill-in blanks/i);
 });
 
+async function xfaPdfBytes(): Promise<Uint8Array> {
+  const pdf = await PDFDocument.create();
+  const page = pdf.addPage([600, 800]);
+  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  page.drawText("Name: ______", { x: 40, y: 700, size: 12, font });
+  pdf.getForm().acroForm.dict.set(
+    PDFName.of("XFA"),
+    pdf.context.obj("<xfa>structural fixture</xfa>"),
+  );
+  return pdf.save({ updateFieldAppearances: false });
+}
+
+it("an_xfa_form_falls_back_to_questions_and_answers_pages", async () => {
+  // Real inspect throws UNSUPPORTED_XFA on the XFA fixture (see
+  // pdf-fields tests); extract returns the drawn labeled blank.
+  vi.mocked(inspectPdfFields).mockRejectedValueOnce(new Error("UNSUPPORTED_XFA"));
+  vi.mocked(inferFormFieldsFromDocument).mockResolvedValueOnce(INTERPRETED);
+  vi.mocked(extractPdfDocument).mockResolvedValueOnce({
+    pages: [{ pageNumber: 1, text: "Name: ______" }],
+    text: "Name: ______",
+    totalPages: 1,
+    truncated: false,
+  });
+  const response = await POST(
+    postPdf(await xfaPdfBytes(), { fileName: "xfa-form.pdf" }),
+  );
+  expect(response.status).toBe(201);
+  const body = (await response.json()) as {
+    fields: unknown[];
+    message: string;
+  };
+  expect(body.fields.length).toBeGreaterThanOrEqual(1);
+  expect(body.message).toMatch(/questions/i);
+  expect(body.message).toMatch(/answers pages/i);
+  const created = vi.mocked(createFormSession).mock.calls[0][0] as {
+    documentKind: string;
+  };
+  expect(created.documentKind).toBe("flat");
+});
+
+it("an_xfa_form_with_no_found_questions_keeps_the_no_fill_in_places_message", async () => {
+  vi.mocked(inspectPdfFields).mockRejectedValueOnce(new Error("UNSUPPORTED_XFA"));
+  vi.mocked(inferFormFieldsFromDocument).mockResolvedValueOnce([]);
+  vi.mocked(extractPdfDocument).mockResolvedValueOnce({
+    pages: [{ pageNumber: 1, text: "" }],
+    text: "",
+    totalPages: 1,
+    truncated: false,
+  });
+  const response = await POST(
+    postPdf(await xfaPdfBytes(), { fileName: "xfa-form.pdf" }),
+  );
+  expect(response.status).toBe(201);
+  const body = (await response.json()) as {
+    fields: unknown[];
+    message: string;
+  };
+  expect(body.fields).toEqual([]);
+  expect(body.message).toMatch(/no fill-in blanks/i);
+  const created = vi.mocked(createFormSession).mock.calls[0][0] as {
+    documentKind: string;
+  };
+  expect(created.documentKind).toBe("flat");
+});
+
 it("an_encrypted_pdf_is_rejected_without_inference", async () => {
   vi.mocked(inspectPdfFields).mockRejectedValueOnce(new Error("ENCRYPTED_PDF"));
   const response = await POST(postPdf(PDF_BYTES));
   expect(response.status).toBe(422);
   expect(await response.json()).toStrictEqual({ error: "ENCRYPTED_PDF" });
+  expect(vi.mocked(inferFormFieldsFromDocument)).not.toHaveBeenCalled();
+});
+
+it("an_encrypted_pdf_with_a_password_creates_a_flat_session_without_inspecting_or_echoing_it", async () => {
+  const PW = "S3cretPW-must-not-leak";
+  vi.mocked(extractPdfDocument).mockImplementation(
+    async (...args: unknown[]) => {
+      const opts = args[1] as { password?: string } | undefined;
+      if (opts?.password !== PW) throw new Error("ENCRYPTED_PDF");
+      return {
+        pages: [{ pageNumber: 1, text: "Full name: ______" }],
+        text: "Full name: ______",
+        totalPages: 1,
+        truncated: false,
+      };
+    },
+  );
+  vi.mocked(inferFormFieldsFromDocument).mockResolvedValueOnce(INTERPRETED);
+  const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const response = await POST(postPdf(PDF_BYTES, { password: PW }));
+  expect(response.status).toBe(201);
+  const bodyText = JSON.stringify(await response.json());
+  expect(bodyText).not.toContain(PW);
+  expect(spy.mock.calls.flat().map(String).join(" ")).not.toContain(PW);
+  spy.mockRestore();
+  expect(vi.mocked(inspectPdfFields)).not.toHaveBeenCalled();
+  expect(vi.mocked(extractPdfDocument)).toHaveBeenCalledWith(
+    expect.any(Buffer),
+    { password: PW },
+  );
+  expect(vi.mocked(inferFormFieldsFromDocument)).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({ password: PW }),
+  );
+  const created = vi.mocked(createFormSession).mock.calls[0][0] as {
+    documentKind: string;
+  };
+  expect(created.documentKind).toBe("flat");
+  expect(JSON.stringify(created)).not.toContain(PW);
+  expect(bucketState.uploaded).toHaveLength(1);
+});
+
+it("an_encrypted_pdf_without_a_password_is_422_from_extract", async () => {
+  vi.mocked(extractPdfDocument).mockRejectedValueOnce(
+    new Error("ENCRYPTED_PDF"),
+  );
+  const response = await POST(postPdf(PDF_BYTES));
+  expect(response.status).toBe(422);
+  expect(await response.json()).toStrictEqual({ error: "ENCRYPTED_PDF" });
+  expect(vi.mocked(inspectPdfFields)).not.toHaveBeenCalled();
+  expect(vi.mocked(inferFormFieldsFromDocument)).not.toHaveBeenCalled();
+});
+
+it("a_wrong_password_is_the_same_422_and_never_echoed", async () => {
+  const PW = "WrongPW-must-not-leak";
+  vi.mocked(extractPdfDocument).mockRejectedValueOnce(
+    new Error("ENCRYPTED_PDF"),
+  );
+  const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const response = await POST(postPdf(PDF_BYTES, { password: PW }));
+  expect(response.status).toBe(422);
+  const bodyText = JSON.stringify(await response.json());
+  expect(bodyText).toStrictEqual(JSON.stringify({ error: "ENCRYPTED_PDF" }));
+  expect(bodyText).not.toContain(PW);
+  expect(spy.mock.calls.flat().map(String).join(" ")).not.toContain(PW);
+  spy.mockRestore();
   expect(vi.mocked(inferFormFieldsFromDocument)).not.toHaveBeenCalled();
 });
 
@@ -391,6 +588,27 @@ it("acroform_widgets_still_pick_up_printed_blanks", async () => {
   expect(created.fields.some((field) => field.kind === "signature")).toBe(true);
 });
 
+it("an_xlsx_pricing_sheet_creates_a_flat_session_with_header_questions", async () => {
+  const bytes = await buildXlsxBytes();
+  const response = await POST(
+    postPdf(bytes, { fileName: "pricing.xlsx", mime: XLSX_MIME }),
+  );
+  expect(response.status).toBe(201);
+  const body = (await response.json()) as {
+    hasFillableQuestions: boolean;
+    fields: Array<{ label: string; kind?: string }>;
+  };
+  expect(body.hasFillableQuestions).toBe(true);
+  expect(body.fields.map((field) => field.label)).toContain("Unit price");
+  expect(vi.mocked(inspectPdfFields)).not.toHaveBeenCalled();
+  const created = vi.mocked(createFormSession).mock.calls.at(-1)?.[0] as {
+    documentKind: string;
+  };
+  expect(created.documentKind).toBe("flat");
+  expect(bucketState.uploaded[0]).toContain("pricing.xlsx");
+  expect(bucketState.contentTypes).toEqual([XLSX_MIME]);
+});
+
 it("an_unsupported_format_returns_415", async () => {
   const response = await POST(
     postPdf(new TextEncoder().encode("hello"), {
@@ -404,7 +622,7 @@ it("an_unsupported_format_returns_415", async () => {
 
 it("a_long_pack_with_too_many_acroform_fields_is_inferred_not_rejected", async () => {
   vi.mocked(inspectPdfFields).mockRejectedValueOnce(
-    new Error("PDF_FIELD_LIMIT"),
+    new Error("NO_FILLABLE_FIELDS"),
   );
   vi.mocked(inferFormFieldsFromDocument).mockResolvedValueOnce(INTERPRETED);
   const response = await POST(postPdf(PDF_BYTES));
@@ -469,6 +687,77 @@ it("pdf_extract_failure_keeps_the_error_cause_out_of_the_log", async () => {
   expect(response.status).toBe(201);
   expect(spy.mock.calls.flat().map(String).join(" ")).not.toContain(PRIVACY_MARKER);
   spy.mockRestore();
+});
+
+it("intake_caps_file_name_and_rejects_unknown_languages", async () => {
+  const longName = `${"a".repeat(250)}.pdf`;
+  const response = await POST(
+    postPdf(PDF_BYTES, {
+      fileName: longName,
+      languageId: "not-a-known-language-x".repeat(3),
+    }),
+  );
+  expect(response.status).toBe(201);
+  const created = vi.mocked(createFormSession).mock.calls.at(-1)?.[0] as {
+    fileName: string;
+    languageId: string;
+  };
+  expect(created.fileName).toHaveLength(200);
+  expect(created.languageId).toBe("eng");
+});
+
+it("a_clerk_fallback_identity_fails_closed", async () => {
+  vi.mocked(requireIdentity).mockResolvedValueOnce({
+    userId: "user_clerkfallback1",
+    authUserId: "user_clerkfallback1",
+  } as never);
+  const response = await POST(postPdf(PDF_BYTES));
+  expect(response.status).toBe(503);
+  expect(await response.json()).toStrictEqual({
+    error: "SERVICE_UNAVAILABLE",
+  });
+  expect(vi.mocked(createFormSession)).not.toHaveBeenCalled();
+  expect(bucketState.uploaded).toEqual([]);
+});
+
+it("a_failed_orphan_cleanup_is_logged_by_name_only", async () => {
+  bucketState.failRemove = true;
+  bucketState.removeError = new Error(PRIVACY_MARKER);
+  vi.mocked(createFormSession).mockRejectedValueOnce(
+    new Error("db unavailable"),
+  );
+  const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  try {
+    const response = await POST(postPdf(PDF_BYTES));
+    expect(response.status).toBe(502);
+    expect(spy).toHaveBeenCalledWith(
+      "[forms/analyze] ORPHAN_OBJECT_REMOVE_FAILED",
+      "FormStorageError",
+    );
+    expect(spy.mock.calls.flat().map(String).join(" ")).not.toContain(
+      PRIVACY_MARKER,
+    );
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it("the_fallback_path_does_not_merge_printed_fields_twice", async () => {
+  vi.mocked(inspectPdfFields).mockRejectedValueOnce(
+    new Error("NO_FILLABLE_FIELDS"),
+  );
+  vi.mocked(inferFormFieldsFromDocument).mockResolvedValueOnce(INTERPRETED);
+  const response = await POST(postPdf(PDF_BYTES));
+  expect(response.status).toBe(201);
+  expect(vi.mocked(inferFormFieldsFromDocument)).toHaveBeenCalled();
+  expect(vi.mocked(inferFieldsFromExtractedText)).not.toHaveBeenCalled();
+});
+
+it("the_acroform_path_merges_printed_fields", async () => {
+  const response = await POST(postPdf(PDF_BYTES));
+  expect(response.status).toBe(201);
+  expect(vi.mocked(inferFormFieldsFromDocument)).not.toHaveBeenCalled();
+  expect(vi.mocked(inferFieldsFromExtractedText)).toHaveBeenCalled();
 });
 
 it("an_unexpected_error_keeps_its_message_out_of_the_log", async () => {

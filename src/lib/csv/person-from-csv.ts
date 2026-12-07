@@ -120,7 +120,7 @@ export function extractPersonFromCsv(raw: string): PersonFromCsv {
   }
   const display = MATCH_KEYS.flatMap((key) => (values[key] ? [{ label: DISPLAY_LABEL[key], value: values[key]! }] : []));
   for (const extra of chosen.extras) display.push(extra);
-  const sourceRow = index + 2;
+  const sourceRow = index + 2 + (table.headerRowIndex ?? 0);
   const dataRowCount = table.rows.length;
   const note = dataRowCount === 1
     ? `Using row ${sourceRow}.`

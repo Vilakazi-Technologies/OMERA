@@ -55,6 +55,18 @@ type LocalSession = {
 
 const FORM_REF_KEY = "omera-form-ref";
 
+// Generic client guidance only: the recorded legal name used for
+// registration pairing lives server-side and is applied at PATCH time.
+const REGISTRATION_LABEL =
+  /\b(registration number|company registration|ck number|cipc)\b/i;
+
+function withGenericRegistrationGuidance(label: string, prompt: string): string {
+  if (!REGISTRATION_LABEL.test(label)) return prompt;
+  if (prompt.toLowerCase().includes("registered name")) return prompt;
+  const trimmed = prompt.trim().replace(/[.]+$/, "");
+  return `${trimmed}. You can write the registration number and the registered name together in this answer.`;
+}
+
 function normalizeField(raw: unknown): ClientField | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const record = raw as Record<string, unknown>;
@@ -120,6 +132,9 @@ export default function FormFillPage() {
   const [editingFromReview, setEditingFromReview] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
+  // Password retry state lives only in this component: never persisted.
+  const [password, setPassword] = useState("");
+  const [passwordFile, setPasswordFile] = useState<File | null>(null);
   const [exportNote, setExportNote] = useState<string | null>(null);
   const [speechDraft, setSpeechDraft] = useState<string | null>(null);
   const [person, setPerson] = useState<PersonFromCsv | null>(null);
@@ -295,7 +310,7 @@ export default function FormFillPage() {
     return true;
   }
 
-  async function uploadFile(file: File) {
+  async function uploadFile(file: File, passwordForUpload?: string) {
     uploadAbortRef.current?.abort();
     const controller = new AbortController();
     uploadAbortRef.current = controller;
@@ -305,6 +320,7 @@ export default function FormFillPage() {
     setUploading(true);
     setError(null);
     setErrorCode(null);
+    setPasswordFile(null);
     let timedOut = false;
     const timer = window.setTimeout(() => {
       timedOut = true;
@@ -320,6 +336,7 @@ export default function FormFillPage() {
       const body = new FormData();
       body.append("file", file);
       body.append("languageId", languageId);
+      if (passwordForUpload) body.append("password", passwordForUpload);
       const res = await fetch("/api/forms/analyze", {
         method: "POST",
         body,
@@ -343,6 +360,7 @@ export default function FormFillPage() {
         const alert = formUploadFailure(res.status, data);
         setError(alert.message);
         setErrorCode(alert.code);
+        if (alert.code === "ENCRYPTED_PDF") setPasswordFile(file);
         return;
       }
       const data = (await res.json()) as {
@@ -391,11 +409,18 @@ export default function FormFillPage() {
       setErrorCode(code);
     } finally {
       window.clearTimeout(timer);
+      // The password is spent after this one attempt (success or failure).
+      setPassword("");
       if (flowRef.current === generation) {
         setUploading(false);
         if (uploadAbortRef.current === controller) uploadAbortRef.current = null;
       }
     }
+  }
+
+  function retryWithPassword() {
+    if (!passwordFile || !password || uploading) return;
+    void uploadFile(passwordFile, password);
   }
 
   function resetToUpload() {
@@ -408,6 +433,8 @@ export default function FormFillPage() {
     setSession(null);
     setError(null);
     setErrorCode(null);
+    setPassword("");
+    setPasswordFile(null);
     setExportNote(null);
     setEditingFromReview(false);
     setSaving(false);
@@ -549,6 +576,10 @@ export default function FormFillPage() {
         setExportNote(
           "Your completed PDF includes the original pages plus a “Completed answers” page at the end.",
         );
+      } else if (mode === "answers-pdf") {
+        setExportNote(
+          "This download is a completed answers document on its own — your original form could not be filled in place.",
+        );
       }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
@@ -623,25 +654,65 @@ export default function FormFillPage() {
               </h2>
               <p className="mt-2 text-sm text-slate-400">
                 Tenders, RFPs, RFQs, RFB/RFI/EOI packs, applications, and
-                ordinary fillable PDFs. Omera reads the document, briefs you,
-                then asks only the fill-in questions. Max {FORM_PDF_FILE_LIMIT_MB}&nbsp;MB,
-                first 80 pages. Unlock passworded files first.
+                ordinary forms. Upload a PDF, a Word file (.doc, .docx),
+                or an Excel spreadsheet (.xlsx). Omera reads the document,
+                says what it is, then asks the blanks.
+                You can speak an answer and confirm it before it is saved.
+                Max {FORM_PDF_FILE_LIMIT_MB}&nbsp;MB. Password-protected
+                PDFs are welcome — Omera will ask for the password.
               </p>
-              <label className="mt-6 cursor-pointer rounded-full bg-white px-5 py-2.5 text-sm font-medium text-black hover:bg-white/90">
+              <label className="mt-6 cursor-pointer rounded-full bg-white px-5 py-2.5 text-sm font-medium text-black hover:bg-white/90 focus-within:ring-2 focus-within:ring-amber-300/60 focus-within:ring-offset-2 focus-within:ring-offset-black">
                 {uploading ? "Reading your form…" : "Choose file"}
                 <input
                   ref={fileInputRef}
                   type="file"
-                  className="hidden"
-                  accept=".pdf,application/pdf"
+                  className="sr-only"
+                  accept=".pdf,.doc,.docx,.xlsx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                   disabled={uploading}
                   aria-busy={uploading}
                   onChange={(e) => {
                     const f = e.target.files?.[0];
                     if (f) void uploadFile(f);
+                    e.target.value = "";
                   }}
                 />
               </label>
+              {errorCode === "ENCRYPTED_PDF" && passwordFile ? (
+                <div className="mt-6 flex w-full max-w-sm flex-col items-stretch gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-left">
+                  <p className="text-sm font-medium text-amber-200">
+                    {formErrorMessage(
+                      "ENCRYPTED_PDF",
+                      "This PDF is password-protected.",
+                    )}
+                  </p>
+                  <label
+                    htmlFor="pdf-password"
+                    className="text-xs font-medium text-slate-300"
+                  >
+                    Password
+                  </label>
+                  <input
+                    id="pdf-password"
+                    type="password"
+                    autoComplete="off"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") retryWithPassword();
+                    }}
+                    className="rounded-lg border border-white/20 bg-black/40 px-3 py-2 text-sm text-white"
+                    disabled={uploading}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => retryWithPassword()}
+                    disabled={!password || uploading}
+                    className="rounded-full bg-white px-5 py-2.5 text-sm font-medium text-black hover:bg-white/90 disabled:opacity-50"
+                  >
+                    Read document
+                  </button>
+                </div>
+              ) : null}
               {uploading && (
                 <div className="mt-4 flex flex-col items-center gap-2">
                   <Loader2 className="size-6 animate-spin text-slate-400" />
@@ -731,7 +802,7 @@ export default function FormFillPage() {
                     )}
                   </p>
                   <div className="mt-3 rounded-xl border border-indigo-500/30 bg-indigo-500/10 p-4 text-sm text-slate-100">
-                    {current.field.prompt}
+                    {withGenericRegistrationGuidance(current.field.label, current.field.prompt)}
                   </div>
                   {(current.field as ClientField).kind === "checkbox" ? (
                     <div className="mt-4 flex gap-2">

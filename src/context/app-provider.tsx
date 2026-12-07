@@ -7,6 +7,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import type { Conversation, FormSession } from "@/lib/types";
@@ -45,29 +46,45 @@ const AppContext = createContext<AppContextValue | null>(null);
 const STORAGE_KEY = "omera-app-v2";
 
 type Persisted = {
+  ownerId: string | null;
   conversations: Conversation[];
   languageId: string;
   languageExplicit: boolean;
 };
 
-function loadPersisted(): Persisted {
-  if (typeof window === "undefined") {
-    return { conversations: [], languageId: "eng", languageExplicit: false };
-  }
+/**
+ * Read the owner-keyed cache entry. Anything that is not a wrapper
+ * object with an ownerId (legacy plain arrays, pre-owner-key objects,
+ * corrupt JSON) is foreign: it must never hydrate conversations.
+ * Language preferences are non-private and may still be read from a
+ * wrapper object; conversations never hydrate from storage directly —
+ * see the hydration effect, which only admits a matching owner.
+ */
+function readPersisted(): Persisted {
+  const empty: Persisted = {
+    ownerId: null,
+    conversations: [],
+    languageId: "eng",
+    languageExplicit: false,
+  };
+  if (typeof window === "undefined") return empty;
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { conversations: [], languageId: "eng", languageExplicit: false };
-    const parsed = JSON.parse(raw) as Partial<Persisted>;
+    if (!raw) return empty;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return empty;
+    }
+    const obj = parsed as Partial<Persisted>;
     return {
-      conversations: Array.isArray(parsed.conversations)
-        ? parsed.conversations
-        : [],
+      ownerId: typeof obj.ownerId === "string" && obj.ownerId ? obj.ownerId : null,
+      conversations: Array.isArray(obj.conversations) ? obj.conversations : [],
       languageId:
-        typeof parsed.languageId === "string" ? parsed.languageId : "eng",
-      languageExplicit: parsed.languageExplicit === true,
+        typeof obj.languageId === "string" ? obj.languageId : "eng",
+      languageExplicit: obj.languageExplicit === true,
     };
   } catch {
-    return { conversations: [], languageId: "eng", languageExplicit: false };
+    return empty;
   }
 }
 
@@ -87,19 +104,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [persistence, setPersistence] = useState<"local" | "supabase">("local");
   const [sessionChecked, setSessionChecked] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [languageId, setLanguageIdState] = useState(() => loadPersisted().languageId);
-  const [languageExplicit, setLanguageExplicit] = useState(() => loadPersisted().languageExplicit);
-  const [conversations, setConversations] = useState<Conversation[]>(() => loadPersisted().conversations);
+  const [languageId, setLanguageIdState] = useState(() => readPersisted().languageId);
+  const [languageExplicit, setLanguageExplicit] = useState(() => readPersisted().languageExplicit);
+  // Conversations never hydrate before the session owner is known:
+  // a previous browser user's cache must not render for this user.
+  const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [formSession, setFormSession] = useState<FormSession | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
+  const chatCreateInFlightRef = useRef<Promise<string> | null>(null);
+  const cacheOwnerRef = useRef<string | null>(null);
 
   const clearSyncError = useCallback(() => setSyncError(null), []);
 
   const clearPrivateState = useCallback(() => {
+    chatCreateInFlightRef.current = null;
     setConversations([]);
     setActiveId(null);
     setFormSession(null);
+    setSyncError(null);
     clearLocalCache();
   }, []);
 
@@ -198,9 +221,44 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => clearTimeout(task);
   }, [clerkLoaded, isSignedIn, refreshSession, clearIdentity]);
 
+  /**
+   * Admit the cached conversations only once the session owner is known
+   * and matches the cache owner. Signed-out and foreign-owner caches
+   * are cleared. The session user id is the owner in both modes: the
+   * Supabase row id in cloud mode, the Clerk id in local mode (where
+   * /api/auth/session returns the Clerk id with persistence "local",
+   * and refreshSession falls back to the same id), so switching Clerk
+   * accounts on one device cannot leak the previous account's chats.
+   */
   useEffect(() => {
-    if (typeof window === "undefined") return;
+    if (!sessionChecked) return;
+    if (!userId) {
+      if (cacheOwnerRef.current !== null) {
+        cacheOwnerRef.current = null;
+        setConversations([]);
+      }
+      clearLocalCache();
+      return;
+    }
+    if (cacheOwnerRef.current === userId) return;
+    cacheOwnerRef.current = userId;
+    const stored = readPersisted();
+    const task = setTimeout(() => {
+      if (cacheOwnerRef.current !== userId) return;
+      setConversations(stored.ownerId === userId ? stored.conversations : []);
+    }, 0);
+    if (stored.ownerId !== userId) clearLocalCache();
+    return () => clearTimeout(task);
+  }, [sessionChecked, userId]);
+
+  useEffect(() => {
+    if (!sessionChecked || typeof window === "undefined") return;
+    if (!userId) {
+      clearLocalCache();
+      return;
+    }
     const payload: Persisted = {
+      ownerId: userId,
       conversations,
       languageId,
       languageExplicit,
@@ -210,7 +268,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // Private state stays in memory when storage is unavailable.
     }
-  }, [conversations, languageId, languageExplicit]);
+  }, [sessionChecked, userId, conversations, languageId, languageExplicit]);
 
   useEffect(() => {
     if (sessionChecked && persistence === "supabase" && userId) {
@@ -230,7 +288,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => clearTimeout(task);
   }, [sessionChecked, conversations, activeId]);
 
-  const createConversation = useCallback(
+  const createConversationFresh = useCallback(
     async (mode: "chat" | "form") => {
       // Supabase persistence never falls back to local conversations
       // silently: a database failure is recorded visibly and thrown.
@@ -270,6 +328,38 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return id;
     },
     [persistence, userId],
+  );
+
+  /**
+   * Guarded entry point for new conversations. For chat mode: reuse the
+   * newest chat when it is still empty (repeated sidebar "New chat"
+   * clicks must not pile up empty conversations), and share one
+   * in-flight creation across concurrent callers so a second click
+   * while the POST is pending cannot create a duplicate. Form-mode
+   * creations always go through fresh.
+   */
+  const createConversation = useCallback(
+    async (mode: "chat" | "form"): Promise<string> => {
+      if (mode !== "chat") return createConversationFresh(mode);
+      if (chatCreateInFlightRef.current) {
+        return chatCreateInFlightRef.current;
+      }
+      const newestChat = conversations.find((c) => c.mode === "chat");
+      if (newestChat && newestChat.messages.length === 0) {
+        setActiveId(newestChat.id);
+        return newestChat.id;
+      }
+      const promise = createConversationFresh(mode);
+      chatCreateInFlightRef.current = promise;
+      const clear = () => {
+        if (chatCreateInFlightRef.current === promise) {
+          chatCreateInFlightRef.current = null;
+        }
+      };
+      void promise.then(clear, clear);
+      return promise;
+    },
+    [conversations, createConversationFresh],
   );
 
   const updateConversation = useCallback(

@@ -14,7 +14,8 @@ document, not a text dump.
 ## Status
 
 The approved local code scope is **complete and verified**. The current suite
-passes with 671 tests in 53 files. See `docs/DOCS-INDEX.md` for the full
+passes (run `npm run test` for the live file and test counts).
+See `docs/DOCS-INDEX.md` for the full
 document map. Six acceptance gates stay **BLOCKED** because they need
 owner-supplied inputs (model key, three real forms, consented recordings,
 reviewers, publication approval, production env). No gate is marked passed on a
@@ -31,8 +32,10 @@ Browser -> OMERA Next.js server -> restricted Xavani service -> configured model
 - Xavani runs the chat model: stateless, tool-free, no memory, no
   transcript writes, one bearer service key. In production it is a network
   service with HTTPS, not a loopback-only process.
-- The browser never receives chat-model or speech credentials. No route
-  calls a chat-model provider directly.
+- When Xavani is not configured, chat and form inference fall back to
+  OpenRouter directly (server-side key), and transcription can fall back
+  to OpenRouter Whisper.
+- The browser never receives chat-model or speech credentials.
 - The Xavani-side guards (branch `feat/omera-api-mode` in
   `enternovate/xavani-agent`) disable persistence after construction,
   guard the JSON/DB writers, the drain, the timeline, and debug dumps,
@@ -68,7 +71,7 @@ Browser -> OMERA Next.js server -> restricted Xavani service -> configured model
 
 ### OMERA integration (I1–I5 — 51 commits)
 
-- **I1 identity:** Supabase SSR cookie sessions, verified OTP routes, session hydration, origin checks, bounded body reads, atomic quotas, neutral API errors. The unsigned `omera_uid` cookie is fail-closed and never identity proof.
+- **I1 identity:** Clerk handles sign-in (Supabase holds data only); session hydration, origin checks, bounded body reads, atomic quotas, neutral API errors. The unsigned `omera_uid` cookie is fail-closed and never identity proof.
 - **I2 chat:** the chat route verifies identity, origin, size, schema, ownership, and quota, then streams through Xavani. Partial streams are not saved as completed answers. `openai` is fully removed.
 - **I3 speech:** native transcription in the selected language with no translation, capability model, resampler, bounded recorder with track cleanup.
 - **I4 forms:** strict contracts, private storage with trusted paths, Xavani field interpretation with exact coverage, owned session routes with revision checks, real PDF export, one-question flow, review screen, refresh recovery.
@@ -86,7 +89,7 @@ Run on 2026-10-24 with the project-local Node `v24.21.0`:
 
 ```bash
 export PATH="$PWD/.local/node-v24.21.0-darwin-arm64/bin:$PATH"
-npm run test -- --maxWorkers=1   # 53 files, 671 tests passed, 1 skipped
+npm run test -- --maxWorkers=1   # full suite; see docs/testing.md for counts and state
 npm run typecheck               # clean
 npm run lint                    # clean
 npm run build                   # succeeds
@@ -147,6 +150,11 @@ Environment (see `.env.example`):
 | `XAVANI_API_KEY` | Dedicated service secret (server only) |
 | `XAVANI_MODEL` | Service alias, for example `omera` |
 | `LELAPA_API_KEY` | Voice transcription (server only) |
+| `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` / `CLERK_SECRET_KEY` | Clerk authentication (secret stays server only) |
+| `OPENROUTER_API_KEY` / `OPENROUTER_MODEL` | Direct OpenRouter chat fallback when Xavani is unconfigured (server only) |
+| `OPENROUTER_VISION_MODEL` / `OPENROUTER_VISION_FALLBACK_MODELS` / `OPENROUTER_VISION_MAX_TOKENS` | Vision model tuning for form screenshots (optional) |
+| `GOOGLE_SEARCH_API_KEY` / `GOOGLE_SEARCH_ENGINE_ID` | Google web research for current-facts questions (server only) |
+| `VILATECH_STORE_SECRET` | Store gateway shared secret (server only) |
 | `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` | Persistence (server only) |
 | `APP_ORIGIN` | Trusted origin for state-changing requests |
 | `OMERA_DEMO_MODE` | `false` in production |

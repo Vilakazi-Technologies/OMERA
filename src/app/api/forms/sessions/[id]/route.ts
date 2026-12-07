@@ -2,7 +2,11 @@ import { NextResponse } from "next/server";
 import { ApiError, apiErrorResponse } from "@/lib/http/api-error";
 import { readJsonBody } from "@/lib/http/read-body";
 import { requireRequestOrigin } from "@/lib/auth/request-origin";
-import { requireIdentity } from "@/lib/auth/require-identity";
+import {
+  isClerkUserId,
+  requireIdentity,
+} from "@/lib/auth/require-identity";
+import { allowRequest } from "@/lib/limits/rate-limit";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
 import {
   validateSubmittedAnswers,
@@ -17,6 +21,11 @@ import {
   type StoredFormField,
 } from "@/lib/db/form-sessions";
 import { FORMS_BUCKET } from "@/lib/forms/storage";
+import {
+  isCompanyRegistrationLabel,
+  pairRegistrationIdentity,
+  RECORDED_LEGAL_NAME,
+} from "@/lib/forms/registration-identity";
 
 type Params = { params: Promise<{ id: string }> };
 
@@ -43,9 +52,16 @@ type PatchedStoredField = Omit<StoredFormField, "value"> & {
   value?: string | boolean;
 };
 
+function assertCloudIdentity(userId: string): void {
+  if (isClerkUserId(userId)) {
+    throw new ApiError("SERVICE_UNAVAILABLE", 503);
+  }
+}
+
 export async function GET(_req: Request, { params }: Params) {
   try {
     const identity = await requireIdentity();
+    assertCloudIdentity(identity.userId);
     const { id } = await params;
     const session = await getFormSession(id, identity.userId);
     if (!session) throw new ApiError("NOT_FOUND", 404);
@@ -58,7 +74,11 @@ export async function GET(_req: Request, { params }: Params) {
 export async function PATCH(req: Request, { params }: Params) {
   try {
     const identity = await requireIdentity();
+    assertCloudIdentity(identity.userId);
     requireRequestOrigin(req);
+    if (!allowRequest(`forms-patch:${identity.userId}`, 300, 60_000)) {
+      throw new ApiError("RATE_LIMITED", 429);
+    }
     const raw = await readJsonBody(req);
     if (!isRecord(raw)) throw new ApiError("INVALID_PATCH", 400);
     // Answer patches only: stored definitions and document metadata are
@@ -75,6 +95,15 @@ export async function PATCH(req: Request, { params }: Params) {
     const { answers, revision, currentIndex } = raw;
     if (!isRecord(answers) || typeof revision !== "number") {
       throw new ApiError("INVALID_PATCH", 400);
+    }
+    if (
+      currentIndex !== undefined &&
+      (typeof currentIndex !== "number" ||
+        !Number.isFinite(currentIndex) ||
+        !Number.isInteger(currentIndex) ||
+        currentIndex < 0)
+    ) {
+      throw new ApiError("INVALID_REQUEST", 400);
     }
     const { id } = await params;
     const session = await getFormSession(id, identity.userId);
@@ -109,6 +138,21 @@ export async function PATCH(req: Request, { params }: Params) {
       );
     }
 
+    // Registration pairing was formerly client-side (questions.ts);
+    // it is applied here so the recorded legal name never ships in the
+    // client bundle. Semantics match the old client transform exactly:
+    // a registration-label answer that already contains a CIPC-shaped
+    // number is stored as "number, legal name".
+    for (const field of session.fields) {
+      const value = answers[field.id];
+      if (
+        typeof value === "string" &&
+        isCompanyRegistrationLabel(field.label)
+      ) {
+        const paired = pairRegistrationIdentity(value, RECORDED_LEGAL_NAME);
+        if (paired !== null) answers[field.id] = paired;
+      }
+    }
     const merged: PatchedStoredField[] = session.fields.map((field) =>
       Object.prototype.hasOwnProperty.call(answers, field.id)
         ? { ...field, value: answers[field.id] as string | boolean }
@@ -118,14 +162,21 @@ export async function PATCH(req: Request, { params }: Params) {
       typeof currentIndex === "number"
         ? Math.max(0, Math.min(session.fields.length, Math.floor(currentIndex)))
         : session.currentIndex;
-    const updated = await applyAnswerPatch(id, identity.userId, {
-      fields: merged as StoredFormField[],
-      currentIndex: nextIndex,
-      revision: session.revision + 1,
-      // Newer answers invalidate a previously completed PDF: reopen the
-      // session so export must run again instead of serving stale output.
-      ...(session.status === "completed" ? { status: "review" as const } : {}),
-    });
+    const updated = await applyAnswerPatch(
+      id,
+      identity.userId,
+      {
+        fields: merged as StoredFormField[],
+        currentIndex: nextIndex,
+        revision: session.revision + 1,
+        // Newer answers invalidate a previously completed PDF: reopen the
+        // session so export must run again instead of serving stale output.
+        ...(session.status === "completed"
+          ? { status: "review" as const }
+          : {}),
+      },
+      { expectedRevision: revision },
+    );
     return NextResponse.json({
       session: toClientSession(updated),
       revision: updated.revision,
@@ -138,7 +189,11 @@ export async function PATCH(req: Request, { params }: Params) {
 export async function DELETE(_req: Request, { params }: Params) {
   try {
     const identity = await requireIdentity();
+    assertCloudIdentity(identity.userId);
     requireRequestOrigin(_req);
+    if (!allowRequest(`forms-delete:${identity.userId}`, 30, 60_000)) {
+      throw new ApiError("RATE_LIMITED", 429);
+    }
     const { id } = await params;
     const session = await getFormSession(id, identity.userId);
     if (!session) throw new ApiError("NOT_FOUND", 404);
@@ -155,7 +210,13 @@ export async function DELETE(_req: Request, { params }: Params) {
         }
         failure = error;
       }
-      if (failure) throw new ApiError("OBJECT_DELETE_FAILED", 502);
+      if (failure) {
+        console.error(
+          "[forms/session] OBJECT_DELETE_FAILED",
+          failure instanceof Error ? failure.name : "UnknownError",
+        );
+        throw new ApiError("OBJECT_DELETE_FAILED", 502);
+      }
     }
     return NextResponse.json({ deleted: true });
   } catch (error) {

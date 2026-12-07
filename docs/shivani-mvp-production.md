@@ -129,7 +129,7 @@ What **does** cost / block:
 | **Not a fillable PDF** | `NO_FILLABLE_FIELDS` | User must upload **AcroForm** PDF (fields in Adobe “Prepare form”), not a flat scan |
 | **XFA / signatures** | `UNSUPPORTED_XFA`, `SIGNATURE_REQUIRES_REVIEW` | Different PDF or manual review flow (engineering) |
 | **Incomplete answers** | `INCOMPLETE_FORM` / 422 on export | Answer all **required** fields in UI |
-| **Flat / scanned PDF** | No fields detected | Register template in `src/lib/forms/templates.ts` + layout (Shivani/eng) |
+| **Flat / scanned PDF** | No fields detected | Omera falls back to questions inferred from extracted text (vision only when text is sparse); upload a clearer copy for scanned pages |
 | **File too large** | `INVALID_PDF_SIZE` (&gt; 4MB) | Smaller PDF |
 
 So Ayanda’s guess is **half right**: **AI credits/limits** affect **reading the form and translating questions**, not the PDF stamp step. **Wrong PDF type** is the most common demo failure.

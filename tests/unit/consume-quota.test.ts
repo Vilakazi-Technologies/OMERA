@@ -16,7 +16,27 @@ describe("consumeQuota", () => {
     expect(rpc).toHaveBeenCalledWith("omera_consume_request_quota", {
       p_user_id: "user-1",
       p_limit: 5,
+      p_feature: "chat",
     });
+  });
+
+  it("passes an explicit feature (csv) through to the RPC", async () => {
+    const { rpc, admin } = adminReturning([{ allowed: true, remaining: 29 }]);
+    const result = await consumeQuota(admin, "user-1", 30, "csv");
+    expect(result).toEqual({ allowed: true, remaining: 29 });
+    expect(rpc).toHaveBeenCalledWith("omera_consume_request_quota", {
+      p_user_id: "user-1",
+      p_limit: 30,
+      p_feature: "csv",
+    });
+  });
+
+  it("rejects an unknown feature before calling the RPC", async () => {
+    const { rpc, admin } = adminReturning([{ allowed: true, remaining: 1 }]);
+    await expect(
+      consumeQuota(admin, "user-1", 5, "sms" as never),
+    ).rejects.toThrow("INVALID_QUOTA_FEATURE");
+    expect(rpc).not.toHaveBeenCalled();
   });
 
   it("returns QUOTA_EXCEEDED when the count reaches the limit", async () => {
