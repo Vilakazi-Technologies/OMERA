@@ -15,6 +15,7 @@
 /test-results/
 /playwright-report/
 /tests/e2e/fixtures/g4-acroform.pdf
+/tests/e2e/.auth/
 /validation/private/
 /validation/runs/
 
