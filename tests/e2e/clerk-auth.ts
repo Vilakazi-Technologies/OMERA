@@ -77,6 +77,9 @@ async function waitForSignInNavigationsToSettle(page: Page): Promise<void> {
       }
       await page.waitForTimeout(200);
     }
+    throw new Error(
+      "Clerk session did not settle within 20s (user still absent) — check CLERK keys/instance health",
+    );
   } finally {
     page.off("framenavigated", onNavigated);
   }
