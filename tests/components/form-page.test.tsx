@@ -262,6 +262,58 @@ describe("form page review flow", () => {
     expect(alert.textContent).not.toMatch(/print/i);
   });
 
+  it("asks for the password after ENCRYPTED_PDF and retries with it once", async () => {
+    const bodies: FormData[] = [];
+    let analyzes = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: unknown, init?: RequestInit) => {
+        if (String(url).endsWith("/api/forms/analyze")) {
+          analyzes += 1;
+          bodies.push(init?.body as FormData);
+          if (analyzes === 1) {
+            return jsonResponse({ error: "ENCRYPTED_PDF" }, 422);
+          }
+          return jsonResponse(analyzePayload(), 201);
+        }
+        throw new Error(`unexpected fetch: ${url}`);
+      }),
+    );
+    const { container } = render(<FormFillPage />);
+    await screen.findByText("Upload your form");
+    const input = container.querySelector(
+      'input[type="file"]',
+    ) as HTMLInputElement;
+    fireEvent.change(input, {
+      target: {
+        files: [
+          new File(["%PDF-1.7 encrypted"], "locked.pdf", {
+            type: "application/pdf",
+          }),
+        ],
+      },
+    });
+    // Inline password prompt in the upload step, with never-saved copy.
+    expect((await screen.findAllByText(/never saved/i)).length).toBeGreaterThanOrEqual(2);
+    const passwordInput = screen.getByLabelText(/password/i);
+    expect(passwordInput).toHaveAttribute("type", "password");
+    fireEvent.change(passwordInput, { target: { value: "test1234" } });
+    fireEvent.click(screen.getByRole("button", { name: "Read document" }));
+    // Retried upload reaches the briefing; password state is cleared.
+    expect(
+      await screen.findByRole("button", { name: "Start filling" }),
+    ).toBeVisible();
+    expect(analyzes).toBe(2);
+    expect(bodies[0]?.get("password")).toBeNull();
+    expect(bodies[1]?.get("password")).toBe("test1234");
+    const retriedFile = bodies[1]?.get("file") as File;
+    expect(retriedFile.name).toBe("locked.pdf");
+    expect(screen.queryByLabelText(/password/i)).toBeNull();
+    expect(localStorage.getItem("omera-form-ref")).toContain("s-1");
+    const stored = localStorage.getItem("omera-form-ref") ?? "";
+    expect(stored).not.toContain("test1234");
+  });
+
   it("shows briefing even when analyze omits a brief payload", async () => {
     vi.stubGlobal(
       "fetch",

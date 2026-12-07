@@ -391,6 +391,30 @@ it("a_flat_session_with_non_pdf_bytes_exports_an_answers_only_pdf", async () => 
   expect(new TextDecoder().decode(bytes.slice(0, 5))).toBe("%PDF-");
 });
 
+it("a_flat_session_from_an_encrypted_original_exports_an_answers_only_pdf", async () => {
+  // Password test1234 fixture: flat sessions store the still-encrypted
+  // original; export must not try to decrypt it — the answers-only PDF
+  // fallback (appendix load fails on encrypted bytes) is the 200 path.
+  const { readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const source = new Uint8Array(
+    readFileSync(join(process.cwd(), "tests/fixtures/encrypted-form.pdf")),
+  );
+  const flatSession = {
+    ...sessionFor(source, { full_name: "Thendo", method: "Email" }),
+    documentKind: "flat" as const,
+  };
+  vi.mocked(getFormSession).mockResolvedValueOnce(flatSession);
+  vi.mocked(getSupabaseAdmin).mockReturnValueOnce(downloadFor(source));
+  const response = await GET(getRequest(), params);
+  expect(response.status).toBe(200);
+  expect(response.headers.get("X-Form-Export-Mode")).toBe("answers-pdf");
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  expect(new TextDecoder().decode(bytes.slice(0, 5))).toBe("%PDF-");
+  const filled = await PDFDocument.load(bytes);
+  expect(filled.getPageCount()).toBeGreaterThanOrEqual(1);
+});
+
 it("the_export_response_limit_exceeds_the_upload_limit", () => {
   expect(EXPORT_RESPONSE_LIMIT).toBeGreaterThan(FORM_PDF_FILE_LIMIT);
 });

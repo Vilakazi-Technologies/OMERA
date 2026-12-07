@@ -2,6 +2,10 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/auth/require-identity", () => ({
   requireIdentity: vi.fn(),
+  isClerkUserId: (id: string) => typeof id === "string" && id.startsWith("user_"),
+}));
+vi.mock("@/lib/supabase/admin", () => ({
+  isSupabaseConfigured: () => false,
 }));
 import { ApiError } from "@/lib/http/api-error";
 import { requireIdentity } from "@/lib/auth/require-identity";

@@ -286,6 +286,7 @@ async function visionFields(
   bytes: Uint8Array,
   doc: PdfTextDocument,
   languageId: string,
+  password?: string,
 ): Promise<{
   fields: StoredFormField[];
   screenshots: number;
@@ -308,6 +309,7 @@ async function visionFields(
     bytes,
     FORM_VISION_MAX_PAGES,
     pageNumbers.length ? pageNumbers : undefined,
+    password ? { password } : undefined,
   );
   if (!images.length) {
     return { fields: [], screenshots: 0, subject: "", transcript: "" };
@@ -343,11 +345,19 @@ function attachRead(doc: PdfTextDocument, read: PdfApplicationRead): void {
  */
 export async function readPdfApplication(
   bytes: Uint8Array,
-  options: { languageId: string; document?: PdfTextDocument },
+  options: {
+    languageId: string;
+    document?: PdfTextDocument;
+    /** Decrypts for this read only (text + screenshots); never stored. */
+    password?: string;
+  },
 ): Promise<PdfApplicationRead> {
   const doc =
     options.document ??
-    (await extractPdfDocument(Buffer.from(bytes)).catch(() => ({
+    (await extractPdfDocument(
+      Buffer.from(bytes),
+      options.password ? { password: options.password } : undefined,
+    ).catch(() => ({
       pages: [] as PdfTextDocument["pages"],
       text: "",
       totalPages: 0,
@@ -394,7 +404,12 @@ export async function readPdfApplication(
     return read;
   }
 
-  const vision = await visionFields(bytes, doc, options.languageId);
+  const vision = await visionFields(
+    bytes,
+    doc,
+    options.languageId,
+    options.password,
+  );
   const fromTranscript = inferFieldsFromExtractedText(vision.transcript);
   const briefingText = [vision.subject, vision.transcript, text]
     .map((part) => part.trim())
@@ -417,7 +432,11 @@ export async function readPdfApplication(
  */
 export async function inferFormFieldsFromDocument(
   bytes: Uint8Array,
-  options: { languageId: string; document?: PdfTextDocument },
+  options: {
+    languageId: string;
+    document?: PdfTextDocument;
+    password?: string;
+  },
 ): Promise<StoredFormField[]> {
   const read = await readPdfApplication(bytes, options);
   return read.fields;

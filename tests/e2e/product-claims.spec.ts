@@ -36,6 +36,11 @@ test.describe("product claims match measured support", () => {
 
   test("form copy promises a completed PDF from an upload", async ({ page }) => {
     await page.goto("/");
+    // Wait for client hydration (landing renders behind a preloader
+    // gate; WebKit can still be on the blank shell right after load).
+    await expect(page.getByText(/PDF form/i).first()).toBeVisible({
+      timeout: 15000,
+    });
     const copy = await page.content();
     expect(copy).toMatch(/PDF form/i);
     expect(copy).not.toMatch(/AcroForm/i);

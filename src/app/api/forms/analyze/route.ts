@@ -285,6 +285,9 @@ export async function POST(request: Request) {
     });
     if (!received) throw new ApiError("UNSUPPORTED_FORMAT", 415);
 
+    // Optional PDF user password, used only to decrypt this one read.
+    // Never stored, logged, or echoed (logs below carry codes/names only).
+    const password = (fields.get("password") ?? "").slice(0, 200) || undefined;
     const languageCandidate = ((fields.get("languageId") ?? "eng").trim() || "eng").slice(0, 32);
     const languageId = SA_LANGUAGES.some(
       (language) => language.id === languageCandidate,
@@ -325,7 +328,10 @@ export async function POST(request: Request) {
     }
     let extracted: Awaited<ReturnType<typeof extractPdfDocument>>;
     try {
-      extracted = await extractPdfDocument(Buffer.from(file.bytes));
+      extracted = await extractPdfDocument(
+        Buffer.from(file.bytes),
+        password ? { password } : undefined,
+      );
     } catch (error) {
       const code = error instanceof Error ? error.message : "MALFORMED_PDF";
       console.error(
@@ -345,7 +351,22 @@ export async function POST(request: Request) {
     let documentKind: FormDocumentKind = "acroform";
     let inspectErrorCode: string | undefined;
     let usedInferFallback = false;
-    try {
+    if (password) {
+      // pdf-lib cannot decrypt, so inspection is skipped entirely: the
+      // decrypted text drives the flat path and the stored original
+      // stays the still-encrypted bytes the user uploaded.
+      usedInferFallback = true;
+      documentKind = "flat";
+      try {
+        interpreted = await inferFormFieldsFromDocument(file.bytes, {
+          languageId,
+          document: extracted,
+          password,
+        });
+      } catch {
+        interpreted = [];
+      }
+    } else try {
       const inspected = await inspectPdfFields(file.bytes);
       try {
         interpreted = await extractFormFields(inspected, { languageId });
