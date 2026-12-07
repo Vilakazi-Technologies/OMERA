@@ -216,6 +216,41 @@ describe("extractPdfDocument with mocked unpdf", () => {
     );
   });
 
+  it("splits at table B after a transcending superset totals row (R4)", async () => {
+    // A totals row occupying A's columns PLUS B's Signature x must not
+    // poison the split test for B's header: B still starts its own block.
+    const pdf = fakePdf(1, [
+      fakePage([
+        geom("Item", 40, 700, 23),
+        geom("Qty", 180, 700, 19),
+        geom("Price", 300, 700, 28, true),
+        geom("Widget", 40, 660, 37),
+        geom("2", 180, 660, 7),
+        geom("R10", 300, 660, 22, true),
+        geom("Total ", 40, 620, 35),
+        geom("5 ", 180, 620, 10),
+        geom("R40 ", 300, 620, 25),
+        geom("checked", 500, 620, 45, true),
+        geom("Name", 40, 580, 30),
+        geom("Date", 180, 580, 25),
+        geom("Signature", 500, 580, 55, true),
+        geom("Alice", 40, 540, 30),
+        geom("2026-01-01", 180, 540, 58, true),
+      ]),
+    ]);
+    mocks.getDocumentProxy.mockResolvedValue(pdf);
+    const result = await extractPdfDocument(Buffer.from(BYTES));
+    expect(result.text).toBe(
+      "Item | Qty | Price\nWidget | 2 | R10\nTotal 5 R40 checked\nName | Date | Signature\nAlice | 2026-01-01 |",
+    );
+    const labels = inferFieldsFromExtractedText(result.text).map(
+      (field) => field.label,
+    );
+    expect(labels).toContain("Alice — Signature");
+    expect(labels.some((label) => label.startsWith("Alice — Price"))).toBe(false);
+    expect(labels.some((label) => label.startsWith("Name — Price"))).toBe(false);
+  });
+
   it("falls back to the original join when widths are missing, NaN, or negative", async () => {
     const noWidth = (str: string, x: number, y: number, hasEOL = false): Item => ({
       str,
@@ -239,6 +274,22 @@ describe("extractPdfDocument with mocked unpdf", () => {
     const result = await extractPdfDocument(Buffer.from(BYTES));
     expect(result.text).toBe("AlphaBetaGamma\nDeltaEpsilonZeta\nEtaThetaIota");
     expect(result.text).not.toContain("|");
+  });
+
+  it("falls back to the original join when widths are zero", async () => {
+    const pdf = fakePdf(1, [
+      fakePage([
+        geom("Alpha", 40, 700, 0),
+        geom("Beta", 180, 700, 0),
+        geom("Gamma", 300, 700, 0, true),
+        geom("Delta", 40, 660, 0),
+        geom("Epsilon", 180, 660, 0),
+        geom("Zeta", 300, 660, 0, true),
+      ]),
+    ]);
+    mocks.getDocumentProxy.mockResolvedValue(pdf);
+    const result = await extractPdfDocument(Buffer.from(BYTES));
+    expect(result.text).toBe("AlphaBetaGamma\nDeltaEpsilonZeta");
   });
 
   it("does not treat a single-line or headers-only row as a table", async () => {

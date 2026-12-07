@@ -83,12 +83,12 @@ function itemGeometry(item: PdfTextItem): { x: number; width: number } | null {
   const [, b, c, , x] = values as number[];
   // Rotated/diagonal text has no column layout to recover; keep it verbatim.
   if (Math.abs(b) > 0.5 || Math.abs(c) > 0.5) return null;
-  // Missing/NaN/negative widths make the span check vacuous, which would
-  // let prose-shaped lines convert; treat such geometry as unusable.
+  // Missing/NaN/non-positive widths make the span check vacuous, which
+  // would let prose-shaped lines convert; treat such geometry as unusable.
   if (
     typeof item.width !== "number" ||
     !Number.isFinite(item.width) ||
-    item.width < 0
+    item.width <= 0
   ) {
     return null;
   }
@@ -245,10 +245,16 @@ function renderPdfPageText(rawItems: PdfTextItem[]): string {
         columnLines.set(column, (columnLines.get(column) ?? 0) + 1);
       }
     }
-    // Page-shared column indexes recurring within this block, in x order.
+    // This block's columns, in x order: columns recurring within the
+    // block, plus any column on its first (header) line — a header-only
+    // column is still real, its cells below are simply all empty.
+    const firstLineOccupied = states[block[0]!]!.occupied;
     const blockColumns = shared
       .map((_, column) => column)
-      .filter((column) => (columnLines.get(column) ?? 0) >= 2);
+      .filter(
+        (column) =>
+          (columnLines.get(column) ?? 0) >= 2 || firstLineOccupied.has(column),
+      );
     const blockColumnSet = new Set(blockColumns);
     const multiColumn = block.filter(
       (lineIndex) =>
@@ -283,8 +289,11 @@ function renderPdfPageText(rawItems: PdfTextItem[]): string {
         ).length;
         if (linesSeen >= 2) established.add(column);
       }
+      // Test against the established set, not the union: a transitional
+      // superset line (e.g. a totals row reaching into the next table's
+      // columns) must not make the next table's new column look old.
       const introduces = [...state.occupied].some(
-        (column) => !blockUnion.has(column),
+        (column) => !established.has(column),
       );
       const dropsEstablished = [...established].some(
         (column) => !state.occupied.has(column),
