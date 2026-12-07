@@ -27,6 +27,7 @@ import {
   extractPdfDocument,
   screenshotPdfPages,
 } from "@/lib/forms/pdf-text";
+import { inferFieldsFromExtractedText } from "@/lib/forms/infer-from-text";
 
 type Item = {
   str?: unknown;
@@ -160,6 +161,84 @@ describe("extractPdfDocument with mocked unpdf", () => {
     expect(result.text).toBe(
       "Item | Qty | Unit price | Amount\nGadget | 3 | R10 | R30\nThis is a sentence of prose that spans the page.\nSecond prose line follows here.",
     );
+  });
+
+  // Two separator-free tables on one page: A at x=40/180/300, then B at
+  // x=40/180/500. Each block must emit over its OWN columns; the page-wide
+  // union would render B's header as "Name | Date |  | Signature".
+  const twoTablesItems = (): Item[] => [
+    geom("Item", 40, 700, 23),
+    geom("Price", 180, 700, 28),
+    geom("Amount", 300, 700, 41, true),
+    geom("Widget", 40, 660, 37),
+    geom("R10", 180, 660, 22),
+    geom("R30", 300, 660, 22, true),
+    geom("Name", 40, 620, 30),
+    geom("Date", 180, 620, 25),
+    geom("Signature", 500, 620, 55, true),
+    geom("Alice", 40, 580, 30),
+    geom("2026-01-01", 180, 580, 58, true),
+    geom("Bob", 40, 540, 22),
+    geom("2026-01-02", 180, 540, 58),
+    geom("Signed", 500, 540, 38, true),
+  ];
+
+  it("emits two stacked tables over their own columns", async () => {
+    const pdf = fakePdf(1, [fakePage(twoTablesItems())]);
+    mocks.getDocumentProxy.mockResolvedValue(pdf);
+    const result = await extractPdfDocument(Buffer.from(BYTES));
+    expect(result.text).toBe(
+      "Item | Price | Amount\nWidget | R10 | R30\nName | Date | Signature\nAlice | 2026-01-01 |\nBob | 2026-01-02 | Signed",
+    );
+  });
+
+  it("asks table-B rows under table-B headers, not table-A headers", async () => {
+    const pdf = fakePdf(1, [fakePage(twoTablesItems())]);
+    mocks.getDocumentProxy.mockResolvedValue(pdf);
+    const result = await extractPdfDocument(Buffer.from(BYTES));
+    const labels = inferFieldsFromExtractedText(result.text).map(
+      (field) => field.label,
+    );
+    expect(labels).toContain("Alice — Signature");
+    expect(labels.some((label) => label.startsWith("Alice — Price"))).toBe(false);
+    expect(labels.some((label) => label.startsWith("Alice — Amount"))).toBe(false);
+    expect(labels.some((label) => label.startsWith("Name —"))).toBe(false);
+  });
+
+  it("still splits stacked tables separated only by a blank line", async () => {
+    const items = twoTablesItems();
+    items.splice(6, 0, geom(" ", 40, 640, 5, true));
+    const pdf = fakePdf(1, [fakePage(items)]);
+    mocks.getDocumentProxy.mockResolvedValue(pdf);
+    const result = await extractPdfDocument(Buffer.from(BYTES));
+    expect(result.text).toBe(
+      "Item | Price | Amount\nWidget | R10 | R30\n \nName | Date | Signature\nAlice | 2026-01-01 |\nBob | 2026-01-02 | Signed",
+    );
+  });
+
+  it("falls back to the original join when widths are missing, NaN, or negative", async () => {
+    const noWidth = (str: string, x: number, y: number, hasEOL = false): Item => ({
+      str,
+      transform: [12, 0, 0, 12, x, y],
+      hasEOL,
+    });
+    const pdf = fakePdf(1, [
+      fakePage([
+        geom("Alpha", 40, 700, -5),
+        geom("Beta", 180, 700, -5),
+        geom("Gamma", 300, 700, -5, true),
+        geom("Delta", 40, 660, Number.NaN),
+        geom("Epsilon", 180, 660, Number.NaN),
+        geom("Zeta", 300, 660, Number.NaN, true),
+        noWidth("Eta", 40, 620),
+        noWidth("Theta", 180, 620),
+        noWidth("Iota", 300, 620, true),
+      ]),
+    ]);
+    mocks.getDocumentProxy.mockResolvedValue(pdf);
+    const result = await extractPdfDocument(Buffer.from(BYTES));
+    expect(result.text).toBe("AlphaBetaGamma\nDeltaEpsilonZeta\nEtaThetaIota");
+    expect(result.text).not.toContain("|");
   });
 
   it("does not treat a single-line or headers-only row as a table", async () => {
