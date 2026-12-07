@@ -9,6 +9,33 @@ it("classifies password errors separately from generic parse failures", () => {
   expect(classifyPdfReadError(new Error("bad xref"))).toBe("MALFORMED_PDF");
 });
 
+it("classifies encrypted PDFs by exact message, name, and message text", () => {
+  expect(classifyPdfReadError(new Error("ENCRYPTED_PDF"))).toBe("ENCRYPTED_PDF");
+  const byName = new Error("generic failure");
+  byName.name = "EncryptedPDFError";
+  expect(classifyPdfReadError(byName)).toBe("ENCRYPTED_PDF");
+  expect(
+    classifyPdfReadError(new Error("a password is required")),
+  ).toBe("ENCRYPTED_PDF");
+  expect(
+    classifyPdfReadError(new Error("document is encrypted")),
+  ).toBe("ENCRYPTED_PDF");
+});
+
+it("classifies non-Error values as malformed, even encrypted-looking ones", () => {
+  for (const value of [
+    "ENCRYPTED_PDF",
+    "password required",
+    null,
+    undefined,
+    42,
+    { message: "password required" },
+    ["ENCRYPTED_PDF"],
+  ]) {
+    expect(classifyPdfReadError(value)).toBe("MALFORMED_PDF");
+  }
+});
+
 it("extracts text through unpdf / pdf.js getTextContent", async () => {
   const pdf = await PDFDocument.create();
   const page = pdf.addPage();
@@ -85,6 +112,34 @@ it.each([
   ["empty", Buffer.alloc(0)],
 ])("rejects %s input rather than fabricating text", async (_label, input) => {
   await expect(extractTextFromPdf(input)).rejects.toThrow();
+});
+
+it("reads only the first 80 pages by default in an 81-page PDF", async () => {
+  const { extractPdfDocument } = await import("@/lib/forms/pdf-text");
+  const pages = Array.from({ length: 81 }, (_, i) =>
+    `P${String(i + 1).padStart(2, "0")}MARKER`,
+  );
+  const result = await extractPdfDocument(await textPdf(pages));
+  expect(result.totalPages).toBe(81);
+  expect(result.pages).toHaveLength(80);
+  expect(result.pages[79]?.pageNumber).toBe(80);
+  expect(result.truncated).toBe(true);
+  expect(result.text).toContain("P80MARKER");
+  expect(result.text).not.toContain("P81MARKER");
+});
+
+it("strips synthetic page markers from real extracted text", async () => {
+  expect(await extractTextFromPdf(await textPdf(["Hello -- 1 of 1 --"]))).toBe(
+    "Hello",
+  );
+  expect(await extractTextFromPdf(await textPdf(["-- 1 of 1 --"]))).toBe("");
+});
+
+it("is not truncated when the page count is within the limit", async () => {
+  const { extractPdfDocument } = await import("@/lib/forms/pdf-text");
+  const result = await extractPdfDocument(await textPdf(["Only page"]));
+  expect(result.totalPages).toBe(1);
+  expect(result.truncated).toBe(false);
 });
 
 it("keeps extracted text even when document cleanup is unavailable", async () => {
