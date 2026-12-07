@@ -1,18 +1,20 @@
 import { expect, test } from "@playwright/test";
+import { signInClerkTestUser } from "./clerk-auth";
 import { mockFormFlow } from "./form-flow-mocks";
 
 /**
  * Completed-form browser flow: upload, question, answer, refresh,
  * edit-from-review, and download. The API is mocked deterministically
  * (see form-flow-mocks.ts) so no live LLM output is assumed.
- * BLOCKED until the Playwright binaries and Clerk test keys exist:
- * written but not run end-to-end here, so no pass is claimed.
+ * Authenticated via the Clerk test harness (clerk-auth.ts); skips
+ * when no usable Clerk test keys are set.
  */
 test.describe("completed form flow", () => {
   test("upload, answer, refresh, edit, review, and download", async ({
     page,
   }) => {
     test.setTimeout(120_000);
+    await signInClerkTestUser(page);
     await mockFormFlow(page);
     await page.goto("/form");
 

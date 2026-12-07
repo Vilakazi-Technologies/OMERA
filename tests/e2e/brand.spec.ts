@@ -1,10 +1,17 @@
 import { expect, test } from "@playwright/test";
+import { signInClerkTestUser } from "./clerk-auth";
+import {
+  FIREFOX_VOICE_CAPTURE_SKIP_REASON,
+  grantMicrophonePermission,
+  trackMediaRecorderStart,
+  waitForMediaRecorderStart,
+} from "./media-recorder";
 
 /**
  * Brand-safety browser checks: user-facing surfaces never expose
- * provider names or credentials, even on failure paths.
- * BLOCKED until the Playwright binaries exist: written but not run
- * here, so no pass is claimed.
+ * provider names or credentials, even on failure paths. The `/chat`
+ * checks are authenticated via the Clerk test harness
+ * (clerk-auth.ts) and skip without usable Clerk test keys.
  */
 // "Xavani" is intentionally not forbidden: "Omera · Xavani" chat branding
 // is deliberate public branding (landing demo), not leaked internals.
@@ -34,6 +41,7 @@ test.describe("brand safety", () => {
   test("a failed chat round trip leaks no provider detail", async ({
     page,
   }) => {
+    await signInClerkTestUser(page);
     await page.route("/api/chat", (route) =>
       route.fulfill({
         status: 503,
@@ -55,8 +63,14 @@ test.describe("brand safety", () => {
 
   test("a failed transcription leaks no provider detail", async ({
     page,
-  }) => {
-    await page.context().grantPermissions(["microphone"]);
+  }, testInfo) => {
+    test.skip(
+      testInfo.project.use.browserName === "firefox",
+      FIREFOX_VOICE_CAPTURE_SKIP_REASON,
+    );
+    await signInClerkTestUser(page);
+    await trackMediaRecorderStart(page);
+    await grantMicrophonePermission(page.context());
     await page.route("/api/transcribe", (route) =>
       route.fulfill({
         status: 503,
@@ -66,10 +80,18 @@ test.describe("brand safety", () => {
     );
     await page.goto("/chat");
     await page.getByRole("button", { name: "Record voice" }).click();
+    await waitForMediaRecorderStart(page);
     await page.getByRole("button", { name: "Stop recording" }).click();
-    await expect(page.getByRole("alert")).toContainText(
-      /transcription failed/i,
-    );
+    // Scoped past Next's route-announcer (also role=alert); failure copy
+    // is "Voice transcription failed..." / "No speech detected..."
+    // (chat-composer.test.tsx accepts either).
+    await expect(
+      page
+        .getByRole("alert")
+        .filter({ hasText: /no speech detected|transcription failed/i }),
+    ).toContainText(/no speech detected|transcription failed/i, {
+      timeout: 15000,
+    });
 
     const copy = await page.content();
     for (const name of INTERNAL_NAMES) {
