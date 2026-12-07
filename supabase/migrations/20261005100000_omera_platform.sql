@@ -53,15 +53,21 @@ alter table public.omera_messages enable row level security;
 alter table public.omera_form_sessions enable row level security;
 
 -- Server uses service role; block direct client access until Supabase Auth is wired.
+-- drop-if-exists keeps preview-branch replays (schema copied from parent)
+-- from failing on already-existing policies.
+drop policy if exists "omera_users_service_only" on public.omera_users;
 create policy "omera_users_service_only" on public.omera_users
   for all using (false) with check (false);
 
+drop policy if exists "omera_conversations_service_only" on public.omera_conversations;
 create policy "omera_conversations_service_only" on public.omera_conversations
   for all using (false) with check (false);
 
+drop policy if exists "omera_messages_service_only" on public.omera_messages;
 create policy "omera_messages_service_only" on public.omera_messages
   for all using (false) with check (false);
 
+drop policy if exists "omera_form_sessions_service_only" on public.omera_form_sessions;
 create policy "omera_form_sessions_service_only" on public.omera_form_sessions
   for all using (false) with check (false);
 
