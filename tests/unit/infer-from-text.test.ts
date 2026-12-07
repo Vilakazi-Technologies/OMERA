@@ -449,11 +449,11 @@ it("pins trailing-pipe behavior: the 5-wide row is skipped, the next good row re
   );
 });
 
-it("documents that a flat-PDF table extract loses empty cells (probe limitation)", async () => {
-  // Probe (2026-12-06): pdf-lib cells at x=40/200/300/450 extract via unpdf as
-  // "Item Qty Unit price Amount\nWidget\nGadget 3 R 10.00 R 30.00\nThing 2" —
-  // single-space joins, and empty cells leave no trace, so no table fields can
-  // be recovered from that string without layout reconstruction in pdf-text.ts.
+it("recovers empty cells from a flat-PDF table by layout reconstruction", async () => {
+  // Previously pinned as a probe limitation (2026-12-06): the same fixture
+  // extracted as "Item Qty Unit price Amount\nWidget\nGadget 3 R 10.00
+  // R 30.00\nThing 2" with empty cells lost. pdf-text now clusters item
+  // x-starts and emits pipe-joined cells, so the table pass asks per cell.
   const pdf = await PDFDocument.create();
   const page = pdf.addPage([612, 792]);
   const font = await pdf.embedFont(StandardFonts.Helvetica);
@@ -471,9 +471,18 @@ it("documents that a flat-PDF table extract loses empty cells (probe limitation)
   draw("Thing", 40, 610);
   draw("2", 200, 610);
   const text = await extractTextFromPdf(Buffer.from(await pdf.save()));
-  expect(text).toBe("Item Qty Unit price Amount\nWidget\nGadget 3 R 10.00 R 30.00\nThing 2");
+  expect(text).toBe(
+    "Item | Qty | Unit price | Amount\nWidget |  |  |\nGadget | 3 | R 10.00 | R 30.00\nThing | 2 |  |",
+  );
   const fields = inferFieldsFromExtractedText(text);
-  expect(fields.map((field) => field.label).some((label) => label.includes("—"))).toBe(false);
+  expect(fields.map((field) => field.label)).toEqual(
+    expect.arrayContaining([
+      "Widget — Qty",
+      "Widget — Unit price",
+      "Thing — Unit price",
+      "Thing — Amount",
+    ]),
+  );
 });
 
 it("reads a generated flat PDF and lists the blanks", async () => {

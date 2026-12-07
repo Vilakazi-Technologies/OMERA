@@ -24,7 +24,23 @@ import {
   screenshotPdfPages,
 } from "@/lib/forms/pdf-text";
 
-type Item = { str?: unknown; hasEOL?: unknown };
+type Item = {
+  str?: unknown;
+  hasEOL?: unknown;
+  transform?: unknown;
+  width?: unknown;
+};
+
+/** Item with pdf.js geometry: transform [a b c d e f], e = x-start, f = y. */
+function geom(
+  str: string,
+  x: number,
+  y: number,
+  width = 20,
+  hasEOL = false,
+): Item {
+  return { str, transform: [12, 0, 0, 12, x, y], width, hasEOL };
+}
 
 function fakePage(items: Item[]) {
   return { getTextContent: vi.fn(async () => ({ items })) };
@@ -95,6 +111,64 @@ describe("extractPdfDocument with mocked unpdf", () => {
     ]);
     expect(result.text).toBe("Hello\n42 world");
     expect(result.truncated).toBe(false);
+  });
+
+  it("emits tabular lines as pipe-joined cells, preserving empty cells", async () => {
+    const pdf = fakePdf(1, [
+      fakePage([
+        geom("Item", 40, 700, 23),
+        geom(" ", 63, 700, 117),
+        geom("Qty", 180, 700, 19),
+        geom("Unit price", 300, 700, 51),
+        geom("Amount", 440, 700, 41, true),
+        geom("Widget", 40, 660, 37, true),
+        geom("Gadget", 40, 620, 39),
+        geom("3", 180, 620, 7),
+        geom("R10", 300, 620, 22),
+        geom("R30", 440, 620, 22, true),
+      ]),
+    ]);
+    mocks.getDocumentProxy.mockResolvedValue(pdf);
+    const result = await extractPdfDocument(Buffer.from(BYTES));
+    expect(result.text).toBe(
+      "Item | Qty | Unit price | Amount\nWidget |  |  |\nGadget | 3 | R10 | R30",
+    );
+  });
+
+  it("leaves prose lines byte-identical next to a tabular block", async () => {
+    const pdf = fakePdf(1, [
+      fakePage([
+        geom("Item", 40, 700, 23),
+        geom("Qty", 180, 700, 19),
+        geom("Unit price", 300, 700, 51),
+        geom("Amount", 440, 700, 41, true),
+        geom("Gadget", 40, 620, 39),
+        geom("3", 180, 620, 7),
+        geom("R10", 300, 620, 22),
+        geom("R30", 440, 620, 22, true),
+        geom("This is a sentence of prose that spans the page.", 40, 560, 279, true),
+        geom("Second prose line follows here.", 40, 530, 180, true),
+      ]),
+    ]);
+    mocks.getDocumentProxy.mockResolvedValue(pdf);
+    const result = await extractPdfDocument(Buffer.from(BYTES));
+    expect(result.text).toBe(
+      "Item | Qty | Unit price | Amount\nGadget | 3 | R10 | R30\nThis is a sentence of prose that spans the page.\nSecond prose line follows here.",
+    );
+  });
+
+  it("does not treat a single-line or headers-only row as a table", async () => {
+    const pdf = fakePdf(1, [
+      fakePage([
+        geom("Item ", 40, 700, 23),
+        geom("Qty ", 180, 700, 19),
+        geom("Unit price ", 300, 700, 51),
+        geom("Amount", 440, 700, 41, true),
+      ]),
+    ]);
+    mocks.getDocumentProxy.mockResolvedValue(pdf);
+    const result = await extractPdfDocument(Buffer.from(BYTES));
+    expect(result.text).toBe("Item Qty Unit price Amount");
   });
 
   it("strips page markers in their variants and drops empty pages from joined text", async () => {

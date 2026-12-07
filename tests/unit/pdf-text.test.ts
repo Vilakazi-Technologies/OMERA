@@ -1,6 +1,7 @@
 import { PDFDocument, StandardFonts } from "pdf-lib";
 import { expect, it } from "vitest";
 import { classifyPdfReadError, extractTextFromPdf } from "@/lib/forms/pdf-text";
+import { inferFieldsFromExtractedText } from "@/lib/forms/infer-from-text";
 
 it("classifies password errors separately from generic parse failures", () => {
   const encrypted = new Error("No password given");
@@ -47,6 +48,42 @@ it("extracts text through unpdf / pdf.js getTextContent", async () => {
 
 import { PDFParse } from "pdf-parse";
 import { vi } from "vitest";
+
+/** Pricing-table PDF drawn cell-by-cell at distinct x positions (probe geometry). */
+async function pricingTablePdf(filled: boolean): Promise<Buffer> {
+  const pdf = await PDFDocument.create();
+  const font = await pdf.embedFont(StandardFonts.Helvetica);
+  const page = pdf.addPage([612, 792]);
+  const cols = [40, 180, 300, 440];
+  ["Item", "Qty", "Unit price", "Amount"].forEach((text, index) =>
+    page.drawText(text, { x: cols[index], y: 700, size: 12, font }),
+  );
+  const widget = filled ? ["Widget", "2", "R10", "R20"] : ["Widget"];
+  widget.forEach((text, index) =>
+    page.drawText(text, { x: cols[index], y: 660, size: 12, font }),
+  );
+  ["Gadget", "3", "R10", "R30"].forEach((text, index) =>
+    page.drawText(text, { x: cols[index], y: 620, size: 12, font }),
+  );
+  return Buffer.from(await pdf.save());
+}
+
+it("extracts a drawn pricing table as pipe-joined cells and asks per empty cell", async () => {
+  const { extractPdfDocument } = await import("@/lib/forms/pdf-text");
+  const result = await extractPdfDocument(await pricingTablePdf(false));
+  expect(result.text).toContain("Item | Qty | Unit price | Amount");
+  expect(result.text).toContain("Widget |  |  |");
+  expect(result.text).toContain("Gadget | 3 | R10 | R30");
+  const fields = inferFieldsFromExtractedText(result.text);
+  expect(fields.map((field) => field.label)).toContain("Widget — Unit price");
+});
+
+it("asks no questions from a fully filled pricing table", async () => {
+  const { extractPdfDocument } = await import("@/lib/forms/pdf-text");
+  const result = await extractPdfDocument(await pricingTablePdf(true));
+  expect(result.text).toContain("Widget | 2 | R10 | R20");
+  expect(inferFieldsFromExtractedText(result.text)).toEqual([]);
+});
 
 async function textPdf(pages: string[]): Promise<Buffer> {
   const pdf = await PDFDocument.create();

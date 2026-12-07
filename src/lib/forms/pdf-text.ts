@@ -51,6 +51,226 @@ async function destroyQuietly(target: unknown): Promise<void> {
   }
 }
 
+type PdfTextItem = {
+  str?: unknown;
+  hasEOL?: unknown;
+  transform?: unknown;
+  width?: unknown;
+};
+
+/** X-start/width from a pdf.js text item, or null when geometry is unusable. */
+function itemGeometry(item: PdfTextItem): { x: number; width: number } | null {
+  const transform = item.transform;
+  if (!transform || typeof transform !== "object") return null;
+  const values = [0, 1, 2, 3, 4, 5].map(
+    (index) => (transform as Record<number, unknown>)[index],
+  );
+  if (!values.every((value) => typeof value === "number" && Number.isFinite(value))) {
+    return null;
+  }
+  const [, b, c, , x] = values as number[];
+  // Rotated/diagonal text has no column layout to recover; keep it verbatim.
+  if (Math.abs(b) > 0.5 || Math.abs(c) > 0.5) return null;
+  const width =
+    typeof item.width === "number" && Number.isFinite(item.width)
+      ? item.width
+      : 0;
+  return { x, width };
+}
+
+/**
+ * Render one page, recovering table cells from item geometry when the page
+ * really is tabular. Probe (pdf-lib table at x=40/180/300/440): pdf.js
+ * returns each cell as its own item with transform [size 0 0 size x y],
+ * inserts wide synthetic space items between columns, and simply omits
+ * empty cells, so the plain join loses both the columns and the blanks.
+ *
+ * A page (block) is tabular when at least 3 item x-starts cluster (6pt)
+ * on at least 2 lines and at least 2 lines occupy 2+ of those columns.
+ * Only lines whose every content item sits in a shared column without
+ * spanning into the next column are re-emitted as "cell | cell" lines
+ * (empty cells preserved); every other line — and every non-tabular
+ * page — keeps the exact original join, so prose stays byte-identical.
+ */
+function renderPdfPageText(rawItems: PdfTextItem[]): string {
+  const items = rawItems.filter((item) => item.str != null);
+  const originalSegment = (segment: number[]): string =>
+    segment
+      .map((index) => {
+        const item = items[index]!;
+        return `${String(item.str)}${item.hasEOL ? "\n" : ""}`;
+      })
+      .join("");
+  const original = items
+    .map((item) => `${String(item.str)}${item.hasEOL ? "\n" : ""}`)
+    .join("");
+
+  // Lines are the hasEOL segments the original join already emits.
+  const lines: Array<{ items: number[]; endedEOL: boolean }> = [];
+  let current: number[] = [];
+  items.forEach((item, index) => {
+    current.push(index);
+    if (item.hasEOL) {
+      lines.push({ items: current, endedEOL: true });
+      current = [];
+    }
+  });
+  if (current.length) lines.push({ items: current, endedEOL: false });
+  if (lines.length < 2) return original;
+
+  const isContent = (index: number) =>
+    String(items[index]!.str).trim().length > 0;
+  const geometry = new Map<number, { x: number; width: number }>();
+  items.forEach((item, index) => {
+    if (!isContent(index)) return;
+    const found = itemGeometry(item);
+    if (found) geometry.set(index, found);
+  });
+  if (!geometry.size) return original;
+
+  // Cluster item x-starts across lines (tolerance 6pt, bounded per page).
+  const clusters: Array<{ sum: number; count: number; lines: Set<number> }> = [];
+  lines.forEach((line, lineIndex) => {
+    for (const index of line.items) {
+      const point = geometry.get(index);
+      if (!point) continue;
+      let best: (typeof clusters)[number] | undefined;
+      for (const cluster of clusters) {
+        const center = cluster.sum / cluster.count;
+        if (
+          Math.abs(point.x - center) <= 6 &&
+          (!best || Math.abs(point.x - center) < Math.abs(point.x - best.sum / best.count))
+        ) {
+          best = cluster;
+        }
+      }
+      if (best) {
+        best.sum += point.x;
+        best.count += 1;
+        best.lines.add(lineIndex);
+      } else {
+        clusters.push({ sum: point.x, count: 1, lines: new Set([lineIndex]) });
+      }
+    }
+  });
+  const shared = clusters
+    .filter((cluster) => cluster.lines.size >= 2)
+    .map((cluster) => cluster.sum / cluster.count)
+    .sort((a, b) => a - b);
+  if (shared.length < 3) return original;
+
+  // A line is a clean table line when every content item maps to a shared
+  // column and none spans into the next column (prose sentences do).
+  type LineState = {
+    clean: boolean;
+    blank: boolean;
+    occupied: Set<number>;
+    columnOf: Map<number, number>;
+  };
+  const states: LineState[] = lines.map((line) => {
+    const columnOf = new Map<number, number>();
+    const occupied = new Set<number>();
+    let clean = true;
+    let hasContent = false;
+    for (const index of line.items) {
+      if (!isContent(index)) continue;
+      hasContent = true;
+      const point = geometry.get(index);
+      if (!point) {
+        clean = false;
+        continue;
+      }
+      let column = -1;
+      let nearest = Number.POSITIVE_INFINITY;
+      shared.forEach((center, columnIndex) => {
+        const distance = Math.abs(point.x - center);
+        if (distance <= 6 && distance < nearest) {
+          nearest = distance;
+          column = columnIndex;
+        }
+      });
+      if (column === -1) {
+        clean = false;
+        continue;
+      }
+      const next = shared[column + 1];
+      if (
+        next !== undefined &&
+        point.width > 0 &&
+        point.x + point.width > next + 6
+      ) {
+        clean = false;
+        continue;
+      }
+      columnOf.set(index, column);
+      occupied.add(column);
+    }
+    return { clean: clean && hasContent, blank: !hasContent, occupied, columnOf };
+  });
+
+  // Contiguous clean lines form a block; a block converts only when at
+  // least 2 of its lines occupy 2+ columns and 3+ columns recur within
+  // the block. Blank lines are transparent; anything else breaks it.
+  const convert = new Array<boolean>(lines.length).fill(false);
+  let block: number[] = [];
+  const flushBlock = () => {
+    if (!block.length) return;
+    const multiColumn = block.filter(
+      (lineIndex) => states[lineIndex]!.occupied.size >= 2,
+    ).length;
+    const columnLines = new Map<number, number>();
+    for (const lineIndex of block) {
+      for (const column of states[lineIndex]!.occupied) {
+        columnLines.set(column, (columnLines.get(column) ?? 0) + 1);
+      }
+    }
+    const recurring = [...columnLines.values()].filter((count) => count >= 2).length;
+    if (multiColumn >= 2 && recurring >= 3) {
+      for (const lineIndex of block) convert[lineIndex] = true;
+    }
+    block = [];
+  };
+  states.forEach((state, lineIndex) => {
+    if (state.blank) return;
+    if (state.clean) {
+      block.push(lineIndex);
+    } else {
+      flushBlock();
+    }
+  });
+  flushBlock();
+  if (!convert.some(Boolean)) return original;
+
+  return lines
+    .map((line, lineIndex) => {
+      if (!convert[lineIndex]) return originalSegment(line.items);
+      const state = states[lineIndex]!;
+      const cells = shared.map(() => "");
+      const filled = shared.map(() => false);
+      let pendingSpace = "";
+      let lastColumn = -1;
+      for (const index of line.items) {
+        const text = String(items[index]!.str);
+        if (!text.trim()) {
+          pendingSpace += text;
+          continue;
+        }
+        const column = state.columnOf.get(index)!;
+        if (filled[column] && lastColumn === column) cells[column] += pendingSpace;
+        cells[column] += text;
+        filled[column] = true;
+        lastColumn = column;
+        pendingSpace = "";
+      }
+      const joined = cells
+        .map((cell) => cell.replace(/\s*\n\s*/g, " ").trim())
+        .join(" | ")
+        .trimEnd();
+      return `${joined}${line.endedEOL ? "\n" : ""}`;
+    })
+    .join("");
+}
+
 /**
  * Text extraction for Node 24 / Vercel. pdf-parse's pdf.js 5 worker +
  * DOMMatrix viewport path throws MALFORMED_PDF there even when the file
@@ -79,12 +299,9 @@ export async function extractPdfDocument(
     for (let pageNumber = 1; pageNumber <= limit; pageNumber += 1) {
       const page = await pdf.getPage(pageNumber);
       const content = await page.getTextContent();
-      const text = (
-        content.items as Array<{ str?: unknown; hasEOL?: unknown }>
-      )
-        .filter((item) => item.str != null)
-        .map((item) => `${String(item.str)}${item.hasEOL ? "\n" : ""}`)
-        .join("");
+      const text = renderPdfPageText(
+        content.items as PdfTextItem[],
+      );
       pageTexts.push(text);
     }
     const pages: PdfPageText[] = pageTexts.map((text, index) => ({
