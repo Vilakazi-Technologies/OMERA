@@ -72,3 +72,12 @@ Then run `npm run test:integration`.
 > Never run `npm run test:e2e` with a production-pointing env. E2E needs
 > an isolated env (isolated Supabase project, as in the integration
 > recipe above) plus Clerk test keys — never production keys.
+
+**Clerk e2e keys (accountless recovery):** the Clerk keys in `.env.local`
+come from `npx clerk init --framework next --accountless -y --no-skills --pm npm`
+run in a scratch directory — an unclaimed temporary test instance. If they
+stop working (401/setup failure), re-mint by re-running that init with
+`--fresh` in a scratch directory and replacing the two Clerk lines in
+`.env.local`, or use real test-instance keys from dashboard.clerk.com →
+your app → API keys (Test keys). The harness only accepts `pk_test_` /
+`sk_test_` keys on a `*.clerk.accounts.dev` host. Never commit `.env.local`.

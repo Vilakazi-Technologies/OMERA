@@ -71,19 +71,20 @@ export function frontendApiFromPublishableKey(
 }
 
 /**
- * True only when both keys look like a real (non-dummy) Clerk instance.
- * Accountless/dev `pk_test_`+`sk_test_` keys pass; the CI dummy pair and
- * missing keys do not.
+ * True only when both keys look like a real Clerk *test* instance:
+ * a `pk_test_` publishable key on a `*.clerk.accounts.dev` host plus an
+ * `sk_test_` secret. Live keys (`pk_live_`/`sk_live_`), non-Clerk hosts,
+ * the CI dummy pair, and missing keys do not pass.
  */
 export function hasUsableClerkKeys(keys = readClerkKeysFromDotEnvLocal()): boolean {
   const { publishableKey, secretKey } = keys;
   if (!publishableKey || !secretKey) return false;
   if (secretKey === "sk_test_dummy") return false;
-  if (!publishableKey.startsWith("pk_test_") && !publishableKey.startsWith("pk_live_")) {
-    return false;
-  }
+  if (!secretKey.startsWith("sk_test_")) return false;
+  if (!publishableKey.startsWith("pk_test_")) return false;
   const host = frontendApiFromPublishableKey(publishableKey);
   if (!host || host === "dummy.clerk.accounts.dev") return false;
+  if (!host.endsWith(".clerk.accounts.dev")) return false;
   return true;
 }
 
