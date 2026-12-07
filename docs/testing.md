@@ -66,3 +66,9 @@ Then run `npm run test:integration`.
 - Voice quality. Recordings and reviewers are still needed.
 - Browser E2E. BLOCKED: needs a Clerk test instance (test keys) and
   installed Playwright browsers with fake media devices.
+
+> **Warning — Playwright env:** the Playwright `webServer` inherits
+> `.env.local`, which locally contains the production Supabase URL.
+> Never run `npm run test:e2e` with a production-pointing env. E2E needs
+> an isolated env (isolated Supabase project, as in the integration
+> recipe above) plus Clerk test keys — never production keys.

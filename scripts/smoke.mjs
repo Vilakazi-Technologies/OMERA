@@ -127,14 +127,24 @@ async function safeOutcome(response) {
   return outcome;
 }
 
-async function request(url, init, timeoutMs) {
-  const response = await fetch(url, {
+/** Shared fetch config: one timeout signal per request, redirects are errors. */
+const FETCH_OPTS = { redirect: "error" };
+
+function fetchInit(init, timeoutMs) {
+  return {
     ...init,
+    ...FETCH_OPTS,
     signal: AbortSignal.timeout(timeoutMs),
-    redirect: "error",
-  });
+  };
+}
+
+async function request(url, init, timeoutMs) {
+  const response = await fetch(url, fetchInit(init, timeoutMs));
   return safeOutcome(response);
 }
+
+/** Health statuses the API contract defines; anything else is unexpected. */
+const ALLOWED_HEALTH_STATUSES = new Set(["ok", "degraded", "unavailable"]);
 
 function report(name, verdict, detail) {
   console.log(`${verdict} ${name}${detail ? ` — ${detail}` : ""}`);
@@ -144,16 +154,20 @@ function report(name, verdict, detail) {
 async function checkHealth(options) {
   const name = "health";
   try {
-    const response = await fetch(`${options.target}/api/health`, {
-      headers: { Accept: "application/json" },
-      signal: AbortSignal.timeout(options.timeoutMs),
-      redirect: "error",
-    });
+    const response = await fetch(
+      `${options.target}/api/health`,
+      fetchInit(
+        { headers: { Accept: "application/json" } },
+        options.timeoutMs,
+      ),
+    );
     let statusWord = "missing";
     try {
       const body = await response.json();
       if (body && typeof body.status === "string" && body.status) {
-        statusWord = body.status;
+        statusWord = ALLOWED_HEALTH_STATUSES.has(body.status)
+          ? body.status
+          : "unexpected";
       }
     } catch {
       statusWord = "missing";

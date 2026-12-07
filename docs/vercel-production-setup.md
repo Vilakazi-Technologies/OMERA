@@ -34,8 +34,8 @@ Redeploy after saving (Deployments → … → Redeploy, or push to `main` when 
 1. In [Supabase Dashboard](https://supabase.com/dashboard), open the Omera project you were invited to.
 2. Run all migrations in `supabase/migrations/` from this repo (SQL editor or CLI), in filename order — see the ordered list in [`docs/form-support.md` §Migrations](./form-support.md#migrations). This includes `20261017000000_clerk_identity.sql`, so `omera_users.auth_user_id` stores Clerk ids.
 3. Final bucket state after the migrations: `omera-forms` at 20 MB with four MIME types (`application/pdf`, `application/msword`, the `.docx` MIME, and the `.xlsx` MIME). If MCP cannot reach the project, paste that SQL in the dashboard SQL editor.
-5. After changing `SUPABASE_URL`, also replace `SUPABASE_SERVICE_ROLE_KEY` with the **service_role** key from that same project (Settings → API). A URL/key mismatch fails uploads after the PDF is read (`STORAGE_UPLOAD_FAILED`).
-6. Login is **Clerk only** — do not enable Supabase Auth for Omera.
+4. After changing `SUPABASE_URL`, also replace `SUPABASE_SERVICE_ROLE_KEY` with the **service_role** key from that same project (Settings → API). A URL/key mismatch fails uploads after the PDF is read (`STORAGE_UPLOAD_FAILED`).
+5. Login is **Clerk only** — do not enable Supabase Auth for Omera.
 
 ## 3. Chat model (Xavani or OpenRouter)
 
