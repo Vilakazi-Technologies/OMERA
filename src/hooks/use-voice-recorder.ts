@@ -11,7 +11,7 @@ export type VoiceClip = {
   wav: Uint8Array;
   /** Base64 of the WAV bytes for JSON transport. */
   base64: string;
-  mimeType: "audio/wav" | "audio/webm";
+  mimeType: "audio/wav" | "audio/webm" | "audio/mp4";
   languageId: string;
 };
 
@@ -44,6 +44,7 @@ export function useVoiceRecorder(languageId: string = "eng") {
   const [error, setError] = useState<string | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
+  const mimeTypeRef = useRef<string | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<number | null>(null);
   const failedRef = useRef(false);
@@ -68,6 +69,10 @@ export function useVoiceRecorder(languageId: string = "eng") {
   const finish = useCallback(async () => {
     const pending = pendingRef.current;
     pendingRef.current = null;
+    // Read before recorderRef is cleared below; mimeTypeRef (captured at
+    // start) covers recorders whose ref was already released.
+    const negotiatedMimeType =
+      recorderRef.current?.mimeType || mimeTypeRef.current || "audio/webm";
     const stream = streamRef.current;
     streamRef.current = null;
     recorderRef.current = null;
@@ -90,7 +95,7 @@ export function useVoiceRecorder(languageId: string = "eng") {
       return;
     }
     try {
-      const blob = new Blob(chunksRef.current, { type: "audio/webm" });
+      const blob = new Blob(chunksRef.current, { type: negotiatedMimeType });
       const bytes = new Uint8Array(await blob.arrayBuffer());
       if (bytes.length === 0) {
         fail("No audio was recorded.");
@@ -123,7 +128,13 @@ export function useVoiceRecorder(languageId: string = "eng") {
         clip = {
           wav: bytes,
           base64: wavToBase64(bytes),
-          mimeType: "audio/webm",
+          // WebKit negotiates audio/mp4; keep that label for the raw
+          // fallback instead of mislabelling it as WebM.
+          mimeType:
+            negotiatedMimeType.split(";")[0].trim().toLowerCase() ===
+            "audio/mp4"
+              ? "audio/mp4"
+              : "audio/webm",
           languageId: startLanguageRef.current ?? languageRef.current,
         };
       }
@@ -158,6 +169,7 @@ export function useVoiceRecorder(languageId: string = "eng") {
     streamRef.current = stream;
     const recorder = new MediaRecorder(stream);
     recorderRef.current = recorder;
+    mimeTypeRef.current = recorder.mimeType || null;
     recorder.ondataavailable = (event) => {
       if (event.data.size > 0) chunksRef.current.push(event.data);
     };
@@ -172,7 +184,9 @@ export function useVoiceRecorder(languageId: string = "eng") {
     recorder.onstop = () => {
       void finish();
     };
-    recorder.start();
+    // Timeslice flushes encoded chunks periodically so very short
+    // WebKit recordings still produce data before stop.
+    recorder.start(250);
     setRecording(true);
     timerRef.current = window.setTimeout(() => {
       try {
@@ -190,6 +204,13 @@ export function useVoiceRecorder(languageId: string = "eng") {
     }
     return new Promise<VoiceClip>((resolve, reject) => {
       pendingRef.current = { resolve, reject };
+      try {
+        if (typeof recorder.requestData === "function") {
+          recorder.requestData();
+        }
+      } catch {
+        // Flushing is best-effort; stopping must still happen.
+      }
       recorder.stop();
     });
   }, []);
