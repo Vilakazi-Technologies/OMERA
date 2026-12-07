@@ -192,6 +192,46 @@ describe("insights page", () => {
     expect(fetchFn).not.toHaveBeenCalled();
   });
 
+  it("blocks at submit when a longer goal id pushes the serialized body over the limit", async () => {
+    const fetchFn = vi.fn(async () => ({
+      ok: true,
+      json: async () => ({}),
+    }));
+    vi.stubGlobal("fetch", fetchFn);
+    // Pick-side and submit-side both serialize {fileName, csv, goal}, so
+    // the goal is the only input that can differ between them. Tune the
+    // CSV so the body fits exactly with the pick-time goal ("overview")
+    // and overflows with "costs_profit" (4 bytes longer), selected after
+    // picking. This pins the submit-side re-measure in runAnalysis.
+    const csvWith = (n: number) => `Item,Note\nWidget,${"x".repeat(n)}`;
+    const serializedLen = (n: number, goal: string) =>
+      new TextEncoder().encode(
+        JSON.stringify({ fileName: "big.xlsx", csv: csvWith(n), goal }),
+      ).byteLength;
+    const longLen = 512_000 - serializedLen(0, "overview");
+    expect(serializedLen(longLen, "overview")).toBe(512_000);
+    expect(serializedLen(longLen, "costs_profit")).toBeGreaterThan(512_000);
+    const rowsXml =
+      `<row r="1">${textCell(0, 1, "Item")}${textCell(1, 1, "Note")}</row>` +
+      `<row r="2">${textCell(0, 2, "Widget")}${textCell(1, 2, "x".repeat(longLen))}</row>`;
+    render(<InsightsPage />);
+    pickFile(fileInput(), xlsxFile("big.xlsx", await buildXlsx(rowsXml)));
+
+    // Pick passed: the configure step shows the file, with no alert yet.
+    expect(await screen.findByText("big.xlsx")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /costs & profit/i }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /run analysis/i }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /converted.*too large|too large.*converted/i,
+    );
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
   it("explains an .xlsx with no data rows", async () => {
     render(<InsightsPage />);
     pickFile(fileInput(), xlsxFile("empty.xlsx", await buildXlsx("")));
